@@ -10,7 +10,7 @@
 ```mermaid
 flowchart LR
     M0["M0: 云资源冒烟脚本<br/>(LLM + Vercel Sandbox + DB 连通)"] --> M1["M1: 最小主流程贯通 ⭐<br/>(单兵生成 -> 沙箱渲染 -> 快照持久化)"]
-    M1 --> M2["M2: 完整 P0 能力闭环<br/>(四角色 SOP + Plan + BaaS + Code/Terminal + 自愈)"]
+    M1 --> M2["M2: 完整 P0 能力闭环<br/>(四角色 SOP + BaaS + 自愈 + Publish 静态托管上线)"]
     M2 --> M3["M3: P1 衍生亮点 & 上线<br/>(Design 点选换肤 + Versions/Remix + Vercel 部署)"]
 ```
 
@@ -60,15 +60,18 @@ flowchart LR
 1. **升级完整四角色 SOP 与 `Plan` 模式**（`src/lib/agents/`）
    * 接入 `Mike (Team Leader)`、`Emma (PM)`、`Bob (Architect)` 角色接力流与分步增量落库；
    * 前端 Composer 增加 `Build / Plan` 切换（`Plan Card` 支持“提意见修订”与“确认构建”）、`Team / Engineer Mode` 切换及 `@角色` 点名直达。
-2. **打通生成应用的真实云端持久化（第二层持久化）**
-   * 实现 `/api/baas/[projectId]/[collection]` 与 `[recordId]` 网关（含 `OPTIONS` 跨域预检、HMAC 项目令牌校验与 IP 限流）；
+2. **打通生成应用的真实云端持久化与多应用隔离（第二层持久化）**
+   * 实现 `/api/baas/[projectId]/[collection]` 与 `[recordId]` 网关（含 `OPTIONS` 跨域预检、按 `projectId` 严格绑定的 HMAC 项目令牌 `VITE_ATOMS_PROJECT_TOKEN` 校验与 IP 限流，防止跨应用数据读写）；同步更新 `atomsDB` 按 `projectId` 隔离本地离线存储键名，并为工作台预览及发布 `<iframe>` 显式配置 `sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"` 属性加固；
    * 右栏上线 **`Database` 面板**（查看集合记录、手动新增测试数据、删除/清空）。
 3. **补齐右栏检视面板与跨源通信闭环**
    * **`Code` 面板**：文件树检索 + 变更文件高亮 + Monaco 在线改代码保存触发 HMR；
    * **`Terminal` 与 `Console` 面板**：对接 `/api/projects/[id]/sandbox/logs` 增量终端日志与 `atoms-inspector.js` 转发的浏览器控制台输出及路由地址栏同步；
    * **`Issue Report -> Resolve` 自愈条**：捕获 Vite 编译错误浮层与运行时报错，一键交由 `Alex` 自动修 Bug。
-4. **交付导出与分享能力**
-   * 实现右上角 **`Export ZIP`**（本地运行时 `atomsDB` 自动切换 `localStorage` 零配置可用）、**`Publish`**（生成 `/p/[id]` 独立分享页）及首页精选启动模板。
+4. **交付导出与静态托管上线能力（方案 B：Vite Build + Vercel Blob）**
+   * 引入 `@vercel/blob` 并开通 Vercel Blob（配置 `BLOB_READ_WRITE_TOKEN`），在 `projects` 表扩展 `published_url`、`published_version`、`published_at` 字段；
+   * 实现 `POST /api/projects/[id]/publish`（`maxDuration = 180`）：在沙箱内临时写入生产态 `.env.production`（含 `VITE_ATOMS_BAAS_URL` 与 `VITE_ATOMS_PROJECT_TOKEN`），执行 `npx vite build --base=./` 构建静态产物 `dist/`，剥离开发探针 `/atoms-inspector.js` 引用后上传 `dist/**` 至 Vercel Blob（路径 `published/${projectId}/v${version}/...`），清理 `.env.production` 并落库 `published_url` / `published_version` / `published_at` / `is_published = true`；
+   * 实现 `DELETE /api/projects/[id]/publish` 取消发布并清理 Blob 静态资源（`DELETE /api/projects/[id]` 同步清理）；
+   * 实现独立分享页 `/p/[id]`：在全屏安全沙箱 `<iframe>` 中直接加载 Vercel Blob CDN 的 `published_url`（完全脱离 Vercel Sandbox、零冷启动、零 Sandbox CPU 配额消耗，同时业务数据继续直连 Cloud BaaS 持久化），并完成右上角 **`Export ZIP`**（本地 `localStorage` 零配置可用）及首页精选启动模板。
 
 ---
 
@@ -80,4 +83,4 @@ flowchart LR
 2. **衍生能力 ②：`Versions` 版本时光机 + `Discover` 广场一键 `Remix`**
    * 上线版本抽屉（区分只读预览旧版与 `Restore` / 消息旁 `Revert` 安全回滚）与 `/discover` 作品广场一键 `Remix`。
 3. **Vercel 线上部署与全量回归**
-   * 同步 Vercel 后台加密环境变量（`VERCEL_OIDC_TOKEN` 由平台自动注入，`VERCEL_SANDBOX_SNAPSHOT_ID` 填入预热底座快照），按需绑定自定义二级域名，按 PRD Checklist 完成线上全链路验证。
+   * 同步 Vercel 后台加密环境变量（`DATABASE_URL`、`BLOB_READ_WRITE_TOKEN`、`VERCEL_SANDBOX_SNAPSHOT_ID`、`LLM_*`、`APP_TOKEN_SECRET`、`CLIENT_COOKIE_SECRET`，其中 `VERCEL_OIDC_TOKEN` 由平台自动注入），按需绑定自定义二级域名，按 PRD Checklist 完成线上全链路验证。

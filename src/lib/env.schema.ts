@@ -1,18 +1,22 @@
 import { z } from 'zod';
 
-const sandboxTimeoutSchema = z.coerce
-  .number()
-  .int()
-  .min(30_000)
-  .max(2_700_000)
-  .default(900_000);
+const emptyToUndefined = (v: unknown) =>
+  typeof v === 'string' && v.trim() === '' ? undefined : v;
+
+const sandboxTimeoutSchema = z.preprocess(
+  emptyToUndefined,
+  z.coerce.number().int().min(30_000).max(2_700_000).default(900_000)
+);
+
+const llmProviderSchema = z.preprocess(
+  emptyToUndefined,
+  z.enum(['openai-compatible', 'anthropic']).default('openai-compatible')
+);
 
 export const serverEnvSchema = z.object({
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
 
-  LLM_PROVIDER: z
-    .enum(['openai-compatible', 'anthropic'])
-    .default('openai-compatible'),
+  LLM_PROVIDER: llmProviderSchema,
   LLM_API_KEY: z.string().min(1, 'LLM_API_KEY is required'),
   LLM_BASE_URL: z.string().url('LLM_BASE_URL must be a valid URL'),
   LLM_MODEL: z.string().min(1, 'LLM_MODEL is required'),
@@ -36,10 +40,7 @@ export type ServerEnv = z.infer<typeof serverEnvSchema>;
 
 export const partialEnvSchema = z.object({
   DATABASE_URL: z.string().optional().default(''),
-  LLM_PROVIDER: z
-    .enum(['openai-compatible', 'anthropic'])
-    .optional()
-    .default('openai-compatible'),
+  LLM_PROVIDER: llmProviderSchema,
   LLM_API_KEY: z.string().optional().default(''),
   LLM_BASE_URL: z.string().optional().default(''),
   LLM_MODEL: z.string().optional().default(''),

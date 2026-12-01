@@ -20,7 +20,8 @@ flowchart TB
     subgraph Browser ["浏览器客户端 (Split-Pane Web UI + HttpOnly atoms_client_id)"]
         ChatUI["左栏：多角色消息流 / Plan 审批卡 / 折叠步骤卡 / Stop"]
         RightTabs["右栏：Preview / Design / Code / Database / Terminal / Versions"]
-        PreviewIframe["跨源预览 Iframe (head 首部注入 atoms-inspector.js)"]
+        PreviewIframe["跨源预览 Iframe (sandbox 属性隔离 + head 首部注入 atoms-inspector.js)"]
+        PublicIframe["已发布独立分享页 /p/[id] (sandboxed Iframe 直连 Blob CDN)"]
         RightTabs --> PreviewIframe
     end
 
@@ -28,7 +29,7 @@ flowchart TB
         ChatAPI["/api/chat (SSE 流式编排, maxDuration=300s, 260s 软截止保护)"]
         Orchestrator["Multi-Agent SOP 编排器 (Mike -> Emma -> Bob -> Alex)"]
         SandboxMgr["SandboxManager (OIDC 鉴权 / Base Snapshot 秒启 / 原子锁唤醒 / 写入守卫)"]
-        ProjectAPI["/api/projects/* (CRUD / 版本预览与回滚 / Remix / 终端日志)"]
+        ProjectAPI["/api/projects/* (CRUD / Publish 打包发布 / 版本回滚 / Remix / 日志)"]
         BaaSAPI["/api/baas/[projectId]/[collection](/[recordId])<br/>(CORS OPTIONS + HMAC 验签 + IP 限流)"]
 
         ChatAPI --> Orchestrator
@@ -38,6 +39,7 @@ flowchart TB
     subgraph External ["外部基础设施与存储服务"]
         LLM["大模型 API 服务<br/>(@ai-sdk/openai-compatible / Anthropic)"]
         Postgres[("Neon Serverless Postgres (WebSocket Pool)<br/>projects / messages / snapshots / app_records")]
+        BlobCDN[("Vercel Blob CDN<br/>published/{projectId}/v{version}/* (脱离沙箱静态托管)")]
         subgraph VercelSandbox ["Vercel Sandbox (Firecracker MicroVM / node22)"]
             SbxControl["@vercel/sandbox 管控与文件/命令接口"]
             ViteApp["Vite Web 服务 (:5173, sandbox.domain(5173))<br/>预置语义化主题 + 双模 atomsDB 客户端"]
@@ -45,14 +47,17 @@ flowchart TB
     end
 
     ChatUI <-->|"SSE 事件流 + AbortSignal 中断"| ChatAPI
-    RightTabs <-->|"REST (文件保存 / 版本恢复 / 数据调试 / 增量日志)"| ProjectAPI
+    RightTabs <-->|"REST (文件保存 / Publish / 版本恢复 / 数据调试 / 日志)"| ProjectAPI
     PreviewIframe <-->|"postMessage 双向协议 (点选源码定位 / 路由同步 / Console / 编译报错)"| RightTabs
     PreviewIframe <-->|"HTTPS + WSS(:443) 直连 (*.vercel.run)"| ViteApp
+    PublicIframe -->|"HTTPS 直连静态产物 (免唤醒沙箱)"| BlobCDN
     ViteApp <-->|"X-Atoms-App-Token 读写业务数据"| BaaSAPI
+    BlobCDN <-->|"X-Atoms-App-Token 读写业务数据"| BaaSAPI
 
     Orchestrator <-->|"Streaming + Tool Calling"| LLM
     Orchestrator <-->|"分阶段增量持久化消息与快照"| Postgres
     ProjectAPI <--> Postgres
+    ProjectAPI -->|"vite build 产物上传 / 删除"| BlobCDN
     BaaSAPI <--> Postgres
     SandboxMgr <-->|"@vercel/sandbox SDK (VERCEL_OIDC_TOKEN)"| SbxControl
     SbxControl --> ViteApp
@@ -72,6 +77,7 @@ flowchart TB
 | **源码打包导出** | **`jszip` + `file-saver`** | 将当前版本纯净源码树一键打包为离线自包含可运行的标准 `.zip` 工程包 |
 | **AI 编排框架** | **Vercel AI SDK (`ai`, `@ai-sdk/openai-compatible`, `@ai-sdk/anthropic`, `@ai-sdk/react`)** | 开源免费（Apache-2.0）；使用 `createOpenAICompatible` 标准对接 `/v1/chat/completions` 接口，无缝兼容 DeepSeek、混元、OpenAI 等全部模型，规避 `/v1/responses` 协议不兼容问题 |
 | **沙箱运行时** | **Vercel Sandbox (`@vercel/sandbox`, `node22` MicroVM)** | Hobby 免费额度含 5 CPU-hours / 420 GB-hours / 5,000 次创建 / 15GB Snapshot；线上自动 OIDC 鉴权零密钥配置，内置 `sandbox.domain(5173)` 免密直连预览 |
+| **静态发布托管** | **Vercel Blob (`@vercel/blob`)** | **方案 B 发布载体**：将 `vite build` 后的静态产物上传至 Vercel Blob CDN，使已发布应用 `/p/[id]` 完全脱离沙箱秒开运行，不消耗 Sandbox 并发与 CPU 额度 |
 | **云端数据库与 ORM** | **Neon Serverless Postgres (`Pool`) + `drizzle-orm/neon-serverless`** | Vercel Marketplace 一键免费开通；采用 `@neondatabase/serverless` WebSocket `Pool` 驱动，零二进制体积负担且完整支持 `db.transaction()` ACID 交互式事务 |
 | **线上部署平台** | **Vercel (Hobby 免费版，同区自动协同) + 自定义二级域名** | 0 成本上线；Next.js Functions、Vercel Sandbox 与 Neon Postgres 同区毫秒级互联；绑定自定义域名消除默认域名国内 DNS 阻断 |
 
@@ -190,7 +196,7 @@ export default defineConfig({
 
 #### 4. 纯净源码采集与并发安全水合锁（Auto-Hydration Lock）
 * **黑名单过滤采集**：从沙箱采集快照时，仅收集源码与配置文件，**强制排除** `node_modules/`、`dist/`、`.git/`、`.vite/`、`/tmp/`、`**/.env*`（**严禁将沙箱内的 `VITE_ATOMS_PROJECT_TOKEN` 采入 `snapshots`，从根源杜绝 `Remix` 克隆导致跨项目篡改数据**）以及 `> 256KB` 二进制文件，单版本快照上限 `5MB`。
-* **数据库原子唤醒锁**：当历史项目或公开分享页 `/p/[id]` 触发 `POST /api/projects/[id]/sandbox/wake` 时，先执行原子抢锁 SQL：
+* **数据库原子唤醒锁**：当历史项目在工作台触发 `POST /api/projects/[id]/sandbox/wake`（仅用于工作台编辑与预览恢复；已发布页 `/p/[id]` 直接加载 Vercel Blob 静态产物，不唤醒沙箱）时，先执行原子抢锁 SQL：
   ```sql
   UPDATE projects
   SET sandbox_status = 'waking', sandbox_updated_at = NOW()
@@ -198,7 +204,18 @@ export default defineConfig({
     AND (sandbox_status != 'waking' OR sandbox_updated_at < NOW() - INTERVAL '90 seconds')
   RETURNING *;
   ```
-  仅抢锁成功的请求调用 Vercel Sandbox 创建新实例（从 Base Snapshot 秒启）并灌入最新 `Snapshot` 代码；其余并发请求轮询等待 `sandbox_status = 'ready'` 后直接复用同一 `preview_url`，彻底防止多人同时打开分享页引发沙箱创建雪崩与并发配额耗尽。
+  仅抢锁成功的请求调用 Vercel Sandbox 创建新实例（从 Base Snapshot 秒启）并灌入最新 `Snapshot` 代码；其余并发请求轮询等待 `sandbox_status = 'ready'` 后直接复用同一 `preview_url`，彻底防止并发访问引发沙箱创建雪崩与并发配额耗尽。
+
+#### 5. 静态构建发布与多维度隔离架构（方案 B：Vite Build + Vercel Blob）
+1. **脱离沙箱的真实构建上线流程 (`POST /api/projects/[id]/publish`)**：
+   * 仅项目归属 `client_id` 可调用，确保沙箱就绪并同步最新快照代码后，在沙箱内临时写入生产态 `.env.production`（仅含 `VITE_ATOMS_BAAS_URL` 与当前项目专属 `VITE_ATOMS_PROJECT_TOKEN`）；
+   * 执行 `npx vite build --base=./` 构建静态产物至 `dist/`，剥离 `dist/index.html` 中开发态探针 `<script src="/atoms-inspector.js"></script>`，并将 `dist/**` 上传至 Vercel Blob（前缀 `published/${projectId}/v${version}/...`）；
+   * 构建结束后立即删除沙箱内 `.env.production` 并清理 `dist/`（同时保证快照采集不泄露令牌），在事务/更新中落库 `published_url`、`published_version`、`published_at` 与 `is_published = true`。取消发布（`DELETE /api/projects/[id]/publish`）或删除项目时同步清理对应 Blob 资源。
+2. **多用户、多应用运行/网络/数据四重隔离边界**：
+   * **多用户访问隔离（免登录工作区）**：通过 `middleware.ts` 签发的 HMAC HttpOnly Cookie `atoms_client_id` 隔离个人项目读写权限；后续接入正式账号系统时只需将 `getRequestClientId()` 替换为登录 `userId` 即可平滑升级。
+   * **计算与网络隔离**：开发期每个应用独占一个 Vercel Sandbox（Firecracker MicroVM）与独立子域名 `sb-<id>.vercel.run`，互不可见本地进程/文件（后续可按需启用 `networkPolicy` 限制非白名单公网出网）；主平台敏感密钥严禁进入沙箱与构建产物。
+   * **浏览器与 `<iframe>` 隔离**：工作台预览窗与发布页 `/p/[id]` 的 `<iframe>` 统一启用 `sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"`（阻断顶层页面劫持跳转）；无论 `*.vercel.run` 还是 Vercel Blob CDN 域名均与主站跨源，无法读取主站 HttpOnly Cookie，且离线 `atomsDB` 按 `projectId` 隔离 `localStorage` 存储键。
+   * **多应用业务数据隔离**：`/api/baas/[projectId]/[collection]` 强制校验请求头 `X-Atoms-App-Token` 与路径 `projectId` 的 HMAC 绑定关系，配合单项目配额限制与 IP 写限流，彻底杜绝应用 A 越权读写应用 B 的 `app_records`（后续可进一步按独立 `*.vercel.app` 部署或 Neon Branch 扩展为物理分库）。
 
 ---
 
@@ -228,6 +245,9 @@ erDiagram
         timestamp sandbox_updated_at "沙箱状态锁更新时间"
         int current_version "当前生效版本号 (默认 0)"
         boolean is_published "是否公开到 Discover 与 /p/[id]"
+        text published_url "Vercel Blob 静态发布入口 URL (方案 B, 可空)"
+        int published_version "当前已发布版本号 (可空)"
+        timestamp published_at "最近发布时间 (可空)"
         uuid remixed_from_id FK "二创来源项目 ID (可空, 一父对多子)"
         timestamp created_at
         timestamp updated_at
@@ -309,9 +329,10 @@ erDiagram
 | :--- | :---: | :---: | :--- |
 | `/api/projects` | `GET / POST` | 当前 `client_id` | 获取个人历史项目列表（含官方示例）/ 创建新项目 |
 | `/api/projects/discover` | `GET` | 公开只读 | 获取内置模板及 `is_published = true` 的社区广场作品列表 |
-| `/api/projects/[id]` | `GET / PATCH / DELETE` | 读：归属者或已公开<br/>写：仅归属 `client_id` | 获取项目详情（消息流 + 当前快照源码）/ 修改标题或发布状态 / 删除项目并销毁沙箱 |
+| `/api/projects/[id]` | `GET / PATCH / DELETE` | 读：归属者或已公开<br/>写：仅归属 `client_id` | 获取项目详情（消息流 + 当前快照源码）/ 修改标题或发布状态 / 删除项目并销毁沙箱与发布产物 |
+| `/api/projects/[id]/publish` | `POST / DELETE` | 仅归属 `client_id` | `POST` (`maxDuration=180`)：执行 `vite build` 并将静态产物上传至 Vercel Blob 持久化上线；`DELETE`：下线并清理 Blob 资源 |
 | `/api/chat` | `POST (SSE)` | 仅归属 `client_id` | **多智能体 SOP 流式编排主入口**（支持 Plan 规划/修订/确认、Build、点选微调、`@角色`、报错自愈） |
-| `/api/projects/[id]/sandbox/wake` | `POST` | 归属者或已公开项目 | 带数据库原子锁检测沙箱状态；若已销毁则自动从底座快照新建沙箱并水合最新源码 |
+| `/api/projects/[id]/sandbox/wake` | `POST` | 仅归属 `client_id`（编辑恢复） | 带数据库原子锁检测沙箱状态；若已销毁则自动从底座快照新建沙箱并水合最新源码（已发布页 `/p/[id]` 免唤醒直连 Blob CDN） |
 | `/api/projects/[id]/sandbox/logs` | `GET` | 仅归属 `client_id` | 按 `?cursor=<byteOffset>` 增量读取沙箱内 `/tmp/atoms-terminal.log` 终端日志 |
 | `/api/projects/[id]/files` | `PUT` | 仅归属 `client_id` | `Code` 面板手动保存文件或 `Design` 固化主题后，经写入守卫同步沙箱并生成新快照 |
 | `/api/projects/[id]/versions` | `GET` | 仅归属 `client_id` | 获取项目 `Version 1..N` 历史版本摘要列表（排除 `files` 大列） |
@@ -386,14 +407,17 @@ export type ChatStreamEvent =
    VERCEL_SANDBOX_SNAPSHOT_ID=""
    VERCEL_SANDBOX_TIMEOUT_MS="900000"
 
-   # 4. 安全签名密钥 (随机生成的 32 字节以上 Hex 字符串)
+   # 4. Vercel Blob 静态发布存储凭证 (Publish 方案 B 脱离沙箱静态托管)
+   BLOB_READ_WRITE_TOKEN=""
+
+   # 5. 安全签名密钥 (随机生成的 32 字节以上 Hex 字符串)
    APP_TOKEN_SECRET="replace_with_32_bytes_random_hex_1"
    CLIENT_COOKIE_SECRET="replace_with_32_bytes_random_hex_2"
    ```
 2. **强制安全隔离护栏**：
    * **编译期阻断前端误引用**：所有环境变量均**不加** `NEXT_PUBLIC_` 前缀，`src/lib/env.server.ts` 首行声明 `import 'server-only'` 并用 Zod 严格校验。
-   * **主平台与云沙箱物理隔离**：沙箱内部**绝不注入** `DATABASE_URL`、`LLM_API_KEY`、`VERCEL_TOKEN` 或平台签名密钥；仅在沙箱内部 `.env.local` 写入当前项目作用域的 `VITE_ATOMS_PROJECT_TOKEN`，且快照采集器强制排除 `.env*` 文件。
-   * **无感匿名归属保护**：Next.js `middleware.ts` 为首次访问的浏览器自动签发带 HMAC 签名的 HttpOnly Cookie `atoms_client_id`，所有写接口强制校验项目归属，公开路由 `/p/[id]` 强制校验 `is_published = true`。
+   * **主平台与云沙箱物理隔离**：沙箱内部**绝不注入** `DATABASE_URL`、`LLM_API_KEY`、`VERCEL_TOKEN`、`BLOB_READ_WRITE_TOKEN` 或平台签名密钥；仅在沙箱内部 `.env.local` / 临时 `.env.production` 写入当前项目作用域的 `VITE_ATOMS_PROJECT_TOKEN`，且快照采集器强制排除 `.env*` 文件。
+   * **前端 Iframe 沙箱与无感匿名归属保护**：Next.js `middleware.ts` 为首次访问的浏览器自动签发带 HMAC 签名的 HttpOnly Cookie `atoms_client_id`，所有写接口强制校验项目归属；公开路由 `/p/[id]` 强制校验 `is_published = true` 并通过带 `sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"` 的 `<iframe>` 加载跨源静态产物，防止顶层跳转劫持。
 
 ### 5.2 Vercel 线上部署配置规范
 1. **路由代码与 `vercel.json` 超时声明**：
@@ -430,14 +454,15 @@ atoms-demo/
 │   │   ├── page.tsx                 # 首页 (Hero Composer + Build/Plan & Team/Engineer 切换 + 精选模板)
 │   │   ├── discover/page.tsx        # Discover 社区作品与模板广场页 (支持一键 Remix)
 │   │   ├── project/[id]/page.tsx    # 核心双栏工作台页 (Chat + Preview/Design/Code/Database/Terminal/Versions)
-│   │   ├── p/[id]/page.tsx          # Publish 独立纯净分享页 (校验 is_published + 自动安全唤醒)
+│   │   ├── p/[id]/page.tsx          # Publish 独立纯净分享页 (校验 is_published + sandboxed Iframe 直连 Vercel Blob CDN)
 │   │   └── api/
 │   │       ├── chat/route.ts        # 多智能体 SSE 流式编排入口 (maxDuration=300, AbortSignal + 增量落库)
 │   │       ├── projects/
 │   │       │   ├── route.ts         # GET 个人项目列表 / POST 新建项目
 │   │       │   ├── discover/route.ts
 │   │       │   └── [id]/
-│   │       │       ├── route.ts     # GET 详情 / PATCH 更新发布或标题 / DELETE 删除并释放沙箱
+│   │       │       ├── route.ts     # GET 详情 / PATCH 更新发布或标题 / DELETE 删除并释放沙箱与 Blob 资源
+│   │       │       ├── publish/route.ts # POST vite build + 上传 Vercel Blob 静态上线 / DELETE 下线清理
 │   │       │       ├── files/route.ts
 │   │       │       ├── records/route.ts
 │   │       │       ├── remix/route.ts

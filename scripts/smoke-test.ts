@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { config as loadEnv } from 'dotenv';
 import { Pool, neonConfig } from '@neondatabase/serverless';
 import ws from 'ws';
@@ -20,6 +22,51 @@ const runAll = !onlyDb && !onlyLlm && !onlySandbox;
 
 function logStep(tag: string, message: string) {
   console.log(`[${tag}] ${message}`);
+}
+
+function readLinkedProjectIds(): { projectId?: string; teamId?: string } {
+  try {
+    const projectFile = path.resolve(process.cwd(), '.vercel/project.json');
+    if (!fs.existsSync(projectFile)) return {};
+    const parsed = JSON.parse(fs.readFileSync(projectFile, 'utf8')) as {
+      projectId?: string;
+      orgId?: string;
+    };
+    return {
+      projectId: parsed.projectId,
+      teamId: parsed.orgId,
+    };
+  } catch {
+    return {};
+  }
+}
+
+function resolveVercelAuth(env: PartialEnv):
+  | { mode: 'token'; opts: { token: string; projectId: string; teamId: string } }
+  | { mode: 'oidc'; opts: Record<string, never> }
+  | { mode: 'incomplete'; missing: string[] }
+  | { mode: 'none' } {
+  if (env.VERCEL_TOKEN) {
+    const linked = readLinkedProjectIds();
+    const projectId = env.VERCEL_PROJECT_ID || linked.projectId || '';
+    const teamId = env.VERCEL_TEAM_ID || linked.teamId || '';
+    const missing: string[] = [];
+    if (!projectId) missing.push('VERCEL_PROJECT_ID');
+    if (!teamId) missing.push('VERCEL_TEAM_ID');
+    if (missing.length > 0) {
+      return { mode: 'incomplete', missing };
+    }
+    return {
+      mode: 'token',
+      opts: { token: env.VERCEL_TOKEN, projectId, teamId },
+    };
+  }
+
+  if (env.VERCEL_OIDC_TOKEN) {
+    return { mode: 'oidc', opts: {} };
+  }
+
+  return { mode: 'none' };
 }
 
 async function checkDatabase(env: PartialEnv): Promise<'pass' | 'skip' | 'fail'> {
@@ -130,26 +177,23 @@ async function pollPreviewUrl(url: string, timeoutMs = 45_000): Promise<void> {
 }
 
 async function checkSandbox(env: PartialEnv): Promise<'pass' | 'skip' | 'fail'> {
-  const hasOidc = Boolean(env.VERCEL_OIDC_TOKEN);
-  const hasTokenCreds = Boolean(
-    env.VERCEL_TOKEN && env.VERCEL_PROJECT_ID && env.VERCEL_TEAM_ID
-  );
+  const auth = resolveVercelAuth(env);
 
-  if (!hasOidc && !hasTokenCreds) {
+  if (auth.mode === 'incomplete') {
+    logStep(
+      'FAIL',
+      `Sandbox: VERCEL_TOKEN is set, but missing ${auth.missing.join(', ')} (and no .vercel/project.json fallback found).`
+    );
+    return 'fail';
+  }
+
+  if (auth.mode === 'none') {
     logStep(
       'SKIP',
       'Sandbox: run "vercel link && vercel env pull" (for VERCEL_OIDC_TOKEN) or set VERCEL_TOKEN + VERCEL_PROJECT_ID + VERCEL_TEAM_ID in .env.local'
     );
     return 'skip';
   }
-
-  const authOpts = hasTokenCreds
-    ? {
-        token: env.VERCEL_TOKEN,
-        projectId: env.VERCEL_PROJECT_ID,
-        teamId: env.VERCEL_TEAM_ID,
-      }
-    : {};
 
   let sandbox: Sandbox | null = null;
   try {
@@ -162,7 +206,7 @@ async function checkSandbox(env: PartialEnv): Promise<'pass' | 'skip' | 'fail'> 
         source: { type: 'snapshot', snapshotId: env.VERCEL_SANDBOX_SNAPSHOT_ID },
         ports: [5173],
         timeout: Math.min(env.VERCEL_SANDBOX_TIMEOUT_MS, 10 * 60 * 1000),
-        ...authOpts,
+        ...auth.opts,
       });
     } else {
       logStep('INFO', 'Creating Vercel Sandbox (runtime=node22)...');
@@ -170,7 +214,7 @@ async function checkSandbox(env: PartialEnv): Promise<'pass' | 'skip' | 'fail'> 
         runtime: 'node22',
         ports: [5173],
         timeout: Math.min(env.VERCEL_SANDBOX_TIMEOUT_MS, 10 * 60 * 1000),
-        ...authOpts,
+        ...auth.opts,
       });
     }
 
@@ -183,8 +227,8 @@ async function checkSandbox(env: PartialEnv): Promise<'pass' | 'skip' | 'fail'> 
       `Sandbox ${sandbox.sandboxId} Node version: ${(await nodeCheck.stdout()).trim()}`
     );
 
-    const files = Object.entries(BASE_TEMPLATE_FILES).map(([path, content]) => ({
-      path,
+    const files = Object.entries(BASE_TEMPLATE_FILES).map(([filePath, content]) => ({
+      path: filePath,
       content,
     }));
     await sandbox.writeFiles(files);
@@ -215,7 +259,19 @@ async function checkSandbox(env: PartialEnv): Promise<'pass' | 'skip' | 'fail'> 
     });
 
     const previewUrl = sandbox.domain(5173);
-    await pollPreviewUrl(previewUrl);
+    try {
+      await pollPreviewUrl(previewUrl);
+    } catch (pollErr) {
+      const logBuf = await sandbox
+        .readFileToBuffer({ path: '/tmp/atoms-terminal.log' })
+        .catch(() => null);
+      if (logBuf) {
+        const lines = logBuf.toString('utf8').trim().split('\n').slice(-40);
+        console.error('[INFO] Tail of /tmp/atoms-terminal.log:\n' + lines.join('\n'));
+      }
+      throw pollErr;
+    }
+
     logStep('PASS', `Sandbox preview live & HTTP 200 verified: ${previewUrl}`);
     return 'pass';
   } catch (err) {
