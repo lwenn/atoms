@@ -49,14 +49,18 @@ export function normalizeSandboxPath(rawPath: string): string {
 }
 
 export function enforceViteConfig(content: string): string {
-  const hasHost = /host\s*:\s*['"]0\.0\.0\.0['"]/.test(content);
-  const hasPort = /port\s*:\s*5173\b/.test(content);
-  const hasAllowedHosts = /allowedHosts\s*:\s*true\b/.test(content);
-  const hasWss = /protocol\s*:\s*['"]wss['"]/.test(content);
-  const hasClientPort = /clientPort\s*:\s*443\b/.test(content);
+  const normalized = content.replace(
+    /(['"])@vitejs\/plugin-react\1/g,
+    "'@vitejs/plugin-react-swc'"
+  );
+  const hasHost = /host\s*:\s*['"]0\.0\.0\.0['"]/.test(normalized);
+  const hasPort = /port\s*:\s*5173\b/.test(normalized);
+  const hasAllowedHosts = /allowedHosts\s*:\s*true\b/.test(normalized);
+  const hasWss = /protocol\s*:\s*['"]wss['"]/.test(normalized);
+  const hasClientPort = /clientPort\s*:\s*443\b/.test(normalized);
 
   if (hasHost && hasPort && hasAllowedHosts && hasWss && hasClientPort) {
-    return content;
+    return normalized;
   }
 
   const serverBlock = `server: {
@@ -70,8 +74,8 @@ export function enforceViteConfig(content: string): string {
   }`;
 
   const serverRegex = /server\s*:\s*\{[\s\S]*?\n\s*\}/;
-  if (serverRegex.test(content) && /defineConfig\s*\(\s*\{/.test(content)) {
-    const replaced = content.replace(serverRegex, serverBlock);
+  if (serverRegex.test(normalized) && /defineConfig\s*\(\s*\{/.test(normalized)) {
+    const replaced = normalized.replace(serverRegex, serverBlock);
     if (
       /allowedHosts\s*:\s*true\b/.test(replaced) &&
       /clientPort\s*:\s*443\b/.test(replaced)

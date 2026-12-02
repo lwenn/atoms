@@ -15,8 +15,9 @@ This domain governs how generated apps execute inside isolated Vercel Sandbox (`
 
 ## Core Modules
 
-- **Sandbox Manager**: `src/lib/sandbox/manager.ts` (MicroVM creation/reuse, Postgres atomic `waking` lock, hydration, `injectSandboxEnv` `.env.local` BaaS credentials, Vite `:5173` readiness polling, single-RPC snapshot capture, `readSandboxTerminalLogs`, best-effort stop).
-- **Option B Static Publisher**: `src/lib/publish/blob-helpers.ts` (`stripDevInspectorScript`, `guessContentType`) & `src/lib/publish/blob-publisher.ts` (`BlobNotConfiguredError`, `publishProjectToBlob`, `deletePublishedBlobsBestEffort`).
+- **Infra Providers**: `src/lib/infra/sandbox/` (`SandboxProvider`, `SandboxInstance`, `VercelSandboxProvider`, `getSandboxProvider` — sole `@vercel/sandbox` adapter) and `src/lib/infra/storage/` (`ArtifactStorageProvider`, `VercelBlobStorageProvider`, `getArtifactStorageProvider` — sole `@vercel/blob` adapter).
+- **Sandbox Manager**: `src/lib/sandbox/manager.ts` (provider-agnostic MicroVM creation/reuse via `getSandboxProvider()`, `syncFilesToRunningSandbox`, Postgres atomic `waking` lock, hydration, `injectSandboxEnv` `.env.local` BaaS credentials, Vite `:5173` readiness polling, single-RPC snapshot capture, `readSandboxTerminalLogs`, best-effort stop).
+- **Option B Static Publisher**: `src/lib/publish/blob-helpers.ts` (`stripDevInspectorScript`, `guessContentType`) & `src/lib/publish/blob-publisher.ts` (`BlobNotConfiguredError`, `publishProjectToBlob`, `deletePublishedBlobsBestEffort` via `getArtifactStorageProvider()`).
 - **Safety Guards & Filtering**:
   - `src/lib/sandbox/write-guard.ts` (`PROTECTED_FILES`, `normalizeSandboxPath`, `enforceViteConfig`, `enforceIndexHtml`, `applyWriteGuard`, `assertDeletablePath`).
   - `src/lib/sandbox/file-filter.ts` (`MAX_FILE_BYTES = 256KB`, `MAX_SNAPSHOT_BYTES = 5MB`, excludes `node_modules`, `.git`, `dist`, `.vite`, `.next`, `tmp`, `.env*`, binaries).

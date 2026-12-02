@@ -1,3 +1,4 @@
+import { AGENT_ROLE_LIST } from '@/config/agents';
 import type { AgentName } from '@/types/chat';
 
 export interface AgentMentionOption {
@@ -9,40 +10,16 @@ export interface AgentMentionOption {
   description: string;
 }
 
-export const AGENT_MENTION_OPTIONS: AgentMentionOption[] = [
-  {
-    id: 'mike',
-    label: 'Mike',
-    roleTitle: 'Team Leader',
-    initials: 'MK',
-    badgeClass: 'bg-amber-600 text-white',
-    description: '统筹需求拆解、方案规划与任务协调',
-  },
-  {
-    id: 'emma',
-    label: 'Emma',
-    roleTitle: 'Product Manager',
-    initials: 'EM',
-    badgeClass: 'bg-purple-600 text-white',
-    description: '细化用户故事、交互流程与空状态规则',
-  },
-  {
-    id: 'bob',
-    label: 'Bob',
-    roleTitle: 'Architect',
-    initials: 'BB',
-    badgeClass: 'bg-emerald-600 text-white',
-    description: '设计组件文件树、atomsDB 数据集合与主题规范',
-  },
-  {
-    id: 'alex',
-    label: 'Alex',
-    roleTitle: 'Engineer',
-    initials: 'AL',
-    badgeClass: 'bg-blue-600 text-white',
-    description: '编写源码文件、安装依赖并运行 tsc/Vite 校验',
-  },
-];
+export const AGENT_MENTION_OPTIONS: AgentMentionOption[] = AGENT_ROLE_LIST.map(
+  ({ id, label, roleTitle, initials, badgeClass, description }) => ({
+    id,
+    label,
+    roleTitle,
+    initials,
+    badgeClass,
+    description,
+  })
+);
 
 export interface ActiveMentionMatch {
   start: number;

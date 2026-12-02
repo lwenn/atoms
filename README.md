@@ -73,10 +73,12 @@ npm run dev
 src/
 ├── app/                 # Next.js App Router 页面与 API Route Handlers
 ├── components/          # 首页、侧边栏、聊天流、Preview/Code/Database/Terminal 面板
+├── config/              # 声明式配置层（Agent 角色元数据、职责与 System Prompts）
 ├── lib/
 │   ├── agents/          # 分诊路由、多角色工具执行、状态机原语、工程师循环、后台运行态注册表
 │   ├── db/              # Drizzle ORM Schema 与 Neon Pool 封装
-│   ├── publish/         # Option B 静态构建与 Vercel Blob 发布
+│   ├── infra/           # 基础设施端口与适配器层（Sandbox / ArtifactStorage / RunStore）
+│   ├── publish/         # Option B 静态构建与发布编排
 │   ├── sandbox/         # SandboxManager、写保护、文件过滤、模板镜像
 │   └── security/        # Edge 匿名 Cookie、HMAC 令牌、BaaS 鉴权与限流
 └── types/               # 共享前后端与 SSE 协议类型

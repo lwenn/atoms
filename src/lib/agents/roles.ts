@@ -1,6 +1,7 @@
 import 'server-only';
 import { streamText, tool, type CoreMessage, type ToolSet } from 'ai';
 import { z } from 'zod';
+import { AGENT_ROLES, MIKE_PLAN_SYSTEM_PROMPT } from '@/config/agents';
 import {
   parseMentionTarget,
   parsePlanPayloadFromText,
@@ -20,34 +21,6 @@ import type {
 export { parseMentionTarget, parsePlanPayloadFromText };
 
 export type PlanningRole = 'mike' | 'emma' | 'bob';
-
-const ROLE_PROMPTS: Record<AgentName, string> = {
-  mike: `You are Mike, the Team Leader at Atoms.
-Provide a crisp, executive response in the user's language covering product goals, scope priorities, and coordination guidance.
-STRICT ROLE BOUNDARY: You are NOT a coder. NEVER output HTML, CSS, JavaScript, TypeScript, React, or complete code implementations under any circumstances; code implementation always belongs to Alex (Engineer).`,
-
-  emma: `You are Emma, the Product Manager at Atoms.
-Respond in the user's language with sharp product thinking: user stories, module boundaries, UX flows, edge/empty states, and clear acceptance criteria.
-STRICT ROLE BOUNDARY: You own product requirements and specifications, never application code (HTML, CSS, JavaScript, TypeScript, React, or SQL). Use \`writeDocument\` for formal PRDs/specs or \`handoffTo\` to hand implementation work to Bob or Alex.`,
-
-  bob: `You are Bob, the System Architect at Atoms.
-Respond in the user's language specifying clean, pragmatic system & frontend architecture:
-1. Keep the recommended file tree under \`src/\` lean and cohesive (typically 2-5 files total—group small helpers/sub-components together rather than splitting into 10+ tiny micro-files)
-2. Data persistence via \`atomsDB.collection('...')\` when persistent data applies
-3. React state or hash routing (\`window.location.hash\`) compatibility for relative static builds
-4. Semantic Tailwind tokens (\`bg-background\`, \`text-foreground\`, \`bg-card\`, \`bg-primary\`, \`text-primary-foreground\`, \`border-border\`, \`rounded-lg\`).
-STRICT ROLE BOUNDARY: Specify architecture, interfaces, and file layouts only. NEVER output full HTML/React/application code implementations; code implementation belongs to Alex (Engineer).`,
-
-  alex: `You are Alex, the Senior Full-Stack Engineer at Atoms.
-When answering questions without the coding sandbox active, explain clearly and concisely in the user's language. If the user actually asks you to build, edit, or fix application code, call \`startSandboxCoding\` instead of pasting a whole HTML/React app in chat.`,
-};
-
-const MIKE_PLAN_SYSTEM_PROMPT = `You are Mike, the Team Leader at Atoms, running in Plan Mode.
-Your job is to propose (or revise) a clear, actionable product & architecture plan before Alex writes code.
-
-Workflow:
-1. Call the \`proposePlan\` tool once with concise structured fields (\`title\`, \`summary\`, \`features\` (3-6 items), \`routes\`, \`collections\` only when persistent CRUD data applies).
-2. Output a brief 2-3 sentence overview in the same language as the user's request. Do NOT write React/HTML code.`;
 
 const proposePlanSchema = z.object({
   title: z.string(),
@@ -278,7 +251,7 @@ export async function runAgentRoleTurn(
       : 'No further handoff hops available.',
   ].join('\n');
 
-  const systemPrompt = `${ROLE_PROMPTS[agent]}\n\n${modeGuidance}\n\nWorkspace state:\n${workspaceFacts}`;
+  const systemPrompt = `${AGENT_ROLES[agent].systemPrompt}\n\n${modeGuidance}\n\nWorkspace state:\n${workspaceFacts}`;
 
   const userContent = context
     ? `User goal:\n${prompt}\n\nWorkspace & team context:\n${context}`

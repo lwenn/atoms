@@ -1,6 +1,5 @@
 import crypto from 'node:crypto';
 import { after, NextResponse } from 'next/server';
-import { Sandbox } from '@vercel/sandbox';
 import type { CoreMessage } from 'ai';
 import { and, desc, eq, isNotNull, lt, ne, or } from 'drizzle-orm';
 import { z } from 'zod';
@@ -36,7 +35,7 @@ import {
   collectProjectFiles,
   computeChangedFiles,
   ensureProjectSandbox,
-  resolveSandboxAuth,
+  syncFilesToRunningSandbox,
 } from '@/lib/sandbox/manager';
 import { getRequestClientId, UnauthorizedError } from '@/lib/security/session';
 import type { AgentName, ChatStreamEvent, PlanPayload } from '@/types/chat';
@@ -366,19 +365,9 @@ export async function POST(req: Request) {
         );
 
         // Sync into already-running sandbox if present (never wake a stopped sandbox)
-        if (project.activeSandboxId) {
-          try {
-            const sbx = await Sandbox.get({
-              sandboxId: project.activeSandboxId,
-              ...resolveSandboxAuth(),
-            });
-            if (sbx.status === 'running') {
-              await sbx.writeFiles([{ path: safePath, content: cleanContent }]);
-            }
-          } catch {
-            // ignore if sandbox expired
-          }
-        }
+        await syncFilesToRunningSandbox(project.activeSandboxId, [
+          { path: safePath, content: cleanContent },
+        ]);
 
         emit({
           type: 'doc-created',

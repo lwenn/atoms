@@ -1,7 +1,7 @@
 export const INSPECTOR_SCRIPT_TAG = '<script src="/atoms-inspector.js"></script>';
 
 export const CANONICAL_VITE_CONFIG = `import { defineConfig } from 'vite';
-import react from '@vitejs/plugin-react';
+import react from '@vitejs/plugin-react-swc';
 
 export default defineConfig({
   plugins: [react()],
@@ -38,7 +38,7 @@ const PACKAGE_JSON = `{
   "devDependencies": {
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.7",
-    "@vitejs/plugin-react": "^4.3.4",
+    "@vitejs/plugin-react-swc": "^3.10.2",
     "autoprefixer": "^10.4.20",
     "postcss": "^8.4.49",
     "tailwindcss": "^3.4.17",

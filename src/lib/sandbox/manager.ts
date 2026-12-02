@@ -1,50 +1,34 @@
 import 'server-only';
-import fs from 'node:fs';
-import path from 'node:path';
-import { Sandbox } from '@vercel/sandbox';
 import { and, desc, eq, lt, ne, or } from 'drizzle-orm';
 import { getDb } from '@/lib/db';
 import { projects, snapshots } from '@/lib/db/schema';
 import { getServerEnv } from '@/lib/env.server';
+import {
+  getSandboxProvider,
+  type SandboxFileWrite,
+  type SandboxInstance,
+} from '@/lib/infra/sandbox';
 import { filterSnapshotFiles } from '@/lib/sandbox/file-filter';
 import { BASE_TEMPLATE_FILES } from '@/lib/sandbox/template-files';
 import { enforceIndexHtml, enforceViteConfig } from '@/lib/sandbox/write-guard';
 import { signProjectToken } from '@/lib/security/tokens';
 import type { ChangedFile } from '@/types/chat';
 
-function readLinkedProjectIds(): { projectId?: string; teamId?: string } {
+export async function syncFilesToRunningSandbox(
+  sandboxId: string | null | undefined,
+  files: SandboxFileWrite[]
+): Promise<boolean> {
+  if (!sandboxId || files.length === 0) return false;
   try {
-    const projectFile = path.resolve(process.cwd(), '.vercel/project.json');
-    if (!fs.existsSync(projectFile)) return {};
-    const parsed = JSON.parse(fs.readFileSync(projectFile, 'utf8')) as {
-      projectId?: string;
-      orgId?: string;
-    };
-    return {
-      projectId: parsed.projectId,
-      teamId: parsed.orgId,
-    };
-  } catch {
-    return {};
-  }
-}
-
-export function resolveSandboxAuth():
-  | { token: string; projectId: string; teamId: string }
-  | Record<string, never> {
-  const env = getServerEnv();
-  if (env.VERCEL_TOKEN) {
-    const linked = readLinkedProjectIds();
-    const projectId = env.VERCEL_PROJECT_ID || linked.projectId || '';
-    const teamId = env.VERCEL_TEAM_ID || linked.teamId || '';
-    if (!projectId || !teamId) {
-      throw new Error(
-        'VERCEL_TOKEN is set, but VERCEL_PROJECT_ID or VERCEL_TEAM_ID could not be resolved.'
-      );
+    const sbx = await getSandboxProvider().get(sandboxId);
+    if (sbx && sbx.status === 'running') {
+      await sbx.writeFiles(files);
+      return true;
     }
-    return { token: env.VERCEL_TOKEN, projectId, teamId };
+  } catch {
+    // Sandbox may have expired; caller snapshot persists independently
   }
-  return {};
+  return false;
 }
 
 export async function pollSandboxPreview(
@@ -80,7 +64,9 @@ export async function pollSandboxPreview(
   );
 }
 
-export async function ensureViteRunning(sandbox: Sandbox): Promise<string> {
+export async function ensureViteRunning(
+  sandbox: SandboxInstance
+): Promise<string> {
   const check = await sandbox.runCommand('node', [
     '-e',
     "fetch('http://127.0.0.1:5173').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
@@ -89,7 +75,7 @@ export async function ensureViteRunning(sandbox: Sandbox): Promise<string> {
   if (check.exitCode !== 0) {
     const depsCheck = await sandbox.runCommand('sh', [
       '-c',
-      'test -d node_modules && echo "OK" || echo "MISSING"',
+      'test -d node_modules/@vitejs/plugin-react-swc && echo "OK" || echo "MISSING"',
     ]);
     const depsOk = (await depsCheck.stdout()).trim() === 'OK';
     if (!depsOk) {
@@ -105,11 +91,10 @@ export async function ensureViteRunning(sandbox: Sandbox): Promise<string> {
       }
     }
 
-    await sandbox.runCommand({
-      cmd: 'sh',
-      args: ['-c', 'npm run dev > /tmp/atoms-terminal.log 2>&1'],
-      detached: true,
-    });
+    await sandbox.runDetachedCommand('sh', [
+      '-c',
+      'npm run dev > /tmp/atoms-terminal.log 2>&1',
+    ]);
   }
 
   const previewUrl = sandbox.domain(5173);
@@ -117,8 +102,31 @@ export async function ensureViteRunning(sandbox: Sandbox): Promise<string> {
   return previewUrl;
 }
 
+function migrateLegacyReactPluginPackageJson(raw: string): string {
+  if (!raw.includes('@vitejs/plugin-react"')) return raw;
+  try {
+    const pkg = JSON.parse(raw) as {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    let changed = false;
+    for (const field of ['dependencies', 'devDependencies'] as const) {
+      const deps = pkg[field];
+      if (deps && '@vitejs/plugin-react' in deps) {
+        delete deps['@vitejs/plugin-react'];
+        deps['@vitejs/plugin-react-swc'] =
+          deps['@vitejs/plugin-react-swc'] ?? '^3.10.2';
+        changed = true;
+      }
+    }
+    return changed ? `${JSON.stringify(pkg, null, 2)}\n` : raw;
+  } catch {
+    return raw;
+  }
+}
+
 export async function hydrateSandboxFiles(
-  sandbox: Sandbox,
+  sandbox: SandboxInstance,
   snapshotFiles: Record<string, string>
 ): Promise<void> {
   const merged: Record<string, string> = {
@@ -128,6 +136,11 @@ export async function hydrateSandboxFiles(
     'src/lib/atomsDB.ts': BASE_TEMPLATE_FILES['src/lib/atomsDB.ts'],
   };
 
+  if (merged['package.json']) {
+    merged['package.json'] = migrateLegacyReactPluginPackageJson(
+      merged['package.json']
+    );
+  }
   merged['vite.config.ts'] = enforceViteConfig(
     merged['vite.config.ts'] ?? BASE_TEMPLATE_FILES['vite.config.ts']
   );
@@ -144,7 +157,7 @@ export async function hydrateSandboxFiles(
 }
 
 export async function injectSandboxEnv(
-  sandbox: Sandbox,
+  sandbox: SandboxInstance,
   projectId: string,
   appOrigin?: string
 ): Promise<void> {
@@ -168,13 +181,13 @@ export async function ensureProjectSandbox(
   projectId: string,
   options?: { appOrigin?: string }
 ): Promise<{
-  sandbox: Sandbox;
+  sandbox: SandboxInstance;
   sandboxId: string;
   previewUrl: string;
 }> {
   const db = getDb();
   const env = getServerEnv();
-  const authOpts = resolveSandboxAuth();
+  const provider = getSandboxProvider();
   const appOrigin = options?.appOrigin;
 
   const [project] = await db
@@ -189,12 +202,9 @@ export async function ensureProjectSandbox(
 
   // Fast path: reuse running sandbox if healthy
   if (project.activeSandboxId && project.sandboxStatus === 'ready') {
-    try {
-      const existing = await Sandbox.get({
-        sandboxId: project.activeSandboxId,
-        ...authOpts,
-      });
-      if (existing.status === 'running') {
+    const existing = await provider.get(project.activeSandboxId);
+    if (existing && existing.status === 'running') {
+      try {
         if (appOrigin) {
           await injectSandboxEnv(existing, projectId, appOrigin);
         }
@@ -210,9 +220,9 @@ export async function ensureProjectSandbox(
           sandboxId: existing.sandboxId,
           previewUrl,
         };
+      } catch {
+        // Fall through to atomic hydration
       }
-    } catch {
-      // Fall through to atomic hydration
     }
   }
 
@@ -246,11 +256,8 @@ export async function ensureProjectSandbox(
         .where(eq(projects.id, projectId))
         .limit(1);
       if (curr?.sandboxStatus === 'ready' && curr.activeSandboxId && curr.previewUrl) {
-        const existing = await Sandbox.get({
-          sandboxId: curr.activeSandboxId,
-          ...authOpts,
-        });
-        if (existing.status === 'running') {
+        const existing = await provider.get(curr.activeSandboxId);
+        if (existing && existing.status === 'running') {
           return {
             sandbox: existing,
             sandboxId: existing.sandboxId,
@@ -270,22 +277,12 @@ export async function ensureProjectSandbox(
       .orderBy(desc(snapshots.versionNumber))
       .limit(1);
 
-    const sandbox = env.VERCEL_SANDBOX_SNAPSHOT_ID
-      ? await Sandbox.create({
-          source: {
-            type: 'snapshot',
-            snapshotId: env.VERCEL_SANDBOX_SNAPSHOT_ID,
-          },
-          ports: [5173],
-          timeout: env.VERCEL_SANDBOX_TIMEOUT_MS,
-          ...authOpts,
-        })
-      : await Sandbox.create({
-          runtime: 'node22',
-          ports: [5173],
-          timeout: env.VERCEL_SANDBOX_TIMEOUT_MS,
-          ...authOpts,
-        });
+    const sandbox = await provider.create({
+      runtime: 'node22',
+      ports: [5173],
+      timeoutMs: env.VERCEL_SANDBOX_TIMEOUT_MS,
+      snapshotId: env.VERCEL_SANDBOX_SNAPSHOT_ID || undefined,
+    });
 
     await hydrateSandboxFiles(sandbox, latestSnapshot?.files ?? {});
     await injectSandboxEnv(sandbox, projectId, appOrigin);
@@ -350,7 +347,7 @@ process.stdout.write(JSON.stringify(out));
 `;
 
 export async function collectProjectFiles(
-  sandbox: Sandbox
+  sandbox: SandboxInstance
 ): Promise<Record<string, string>> {
   const res = await sandbox.runCommand('node', ['-e', COLLECT_FILES_SCRIPT]);
   if (res.exitCode !== 0) {
@@ -392,9 +389,10 @@ export async function stopSandboxBestEffort(
 ): Promise<void> {
   if (!sandboxId) return;
   try {
-    const authOpts = resolveSandboxAuth();
-    const sbx = await Sandbox.get({ sandboxId, ...authOpts });
-    await sbx.stop();
+    const sbx = await getSandboxProvider().get(sandboxId);
+    if (sbx) {
+      await sbx.stop();
+    }
   } catch {
     // Sandbox may already be stopped or expired
   }
@@ -404,10 +402,9 @@ export async function readSandboxTerminalLogs(
   sandboxId: string,
   cursor = 0
 ): Promise<{ content: string; nextCursor: number; running: boolean }> {
-  const authOpts = resolveSandboxAuth();
   try {
-    const sandbox = await Sandbox.get({ sandboxId, ...authOpts });
-    if (sandbox.status !== 'running') {
+    const sandbox = await getSandboxProvider().get(sandboxId);
+    if (!sandbox || sandbox.status !== 'running') {
       return { content: '', nextCursor: cursor, running: false };
     }
     const safeCursor = Math.max(0, Math.floor(cursor));

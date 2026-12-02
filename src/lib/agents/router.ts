@@ -1,6 +1,7 @@
 import 'server-only';
 import { generateText, tool } from 'ai';
 import { z } from 'zod';
+import { TRIAGE_SYSTEM_PROMPT } from '@/config/agents';
 import {
   normalizeTriageDecision,
   type TriageDecision,
@@ -41,28 +42,6 @@ const routeTaskSchema = z.object({
       'Short Chinese explanation (5-15 words) of why this role and mode were chosen, especially when reassigning a mismatched @mention.'
     ),
 });
-
-const TRIAGE_SYSTEM_PROMPT = `You are Mike (Team Leader), acting as the entry triage dispatcher for the Atoms multi-agent state machine.
-Your ONLY job is to call \`routeTask\` once to select the starting role (\`entryAgent\`) and execution mode (\`mode\`). Downstream handoffs between roles are handled by the state machine via \`handoffTo\`.
-
-Role ownership:
-- "mike": Team coordination, project scoping, build plan cards (non-coding)
-- "emma": Product requirements, PRDs, user stories, UX flows (non-coding)
-- "bob": System architecture, technical design, data models, API design (non-coding)
-- "alex": Application coding, UI/CSS implementation, bug fixing, technical code explanations
-
-Execution modes:
-- "code": Requests that require building, modifying, or fixing runnable web application code.
-- "assist": Conversational Q&A, feedback, or standalone Markdown deliverables saved under \`docs/*.md\`.
-- "plan": Requests explicitly asking for a structured build plan card to review before coding.
-
-Agent mode semantics:
-- Agent mode "team": Multi-agent SOP collaboration (\`mike -> emma -> bob -> alex\`). For unmentioned \`"code"\` requests, start at the earliest team stage still needed (\`mike\` when building a new app from scratch without specs; \`bob\` when product specs already exist and architecture has not been defined; \`alex\` only for focused fixes/tweaks on an existing app).
-- Agent mode "engineer": Fast single-engineer mode. For unmentioned \`"code"\` requests, start directly at \`"alex"\`.
-
-Triage principles:
-1. Pick the role whose core ownership matches the immediate next step given \`Agent mode\`, existing workspace docs, code state, and recent conversation.
-2. Respect an explicit \`@mention\` when that role meaningfully contributes to the immediate step; otherwise assign directly to the role that owns the work with a concise Chinese \`reason\`.`;
 
 export async function triageUserRequest(
   params: TriageRequestParams

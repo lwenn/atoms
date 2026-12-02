@@ -13,6 +13,11 @@ const llmProviderSchema = z.preprocess(
   z.enum(['openai-compatible', 'anthropic']).default('openai-compatible')
 );
 
+const llmMaxTokensSchema = z.preprocess(
+  emptyToUndefined,
+  z.coerce.number().int().min(2048).max(65536).default(8192)
+);
+
 export const serverEnvSchema = z.object({
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
 
@@ -20,6 +25,7 @@ export const serverEnvSchema = z.object({
   LLM_API_KEY: z.string().min(1, 'LLM_API_KEY is required'),
   LLM_BASE_URL: z.string().url('LLM_BASE_URL must be a valid URL'),
   LLM_MODEL: z.string().min(1, 'LLM_MODEL is required'),
+  LLM_MAX_TOKENS: llmMaxTokensSchema,
 
   VERCEL_OIDC_TOKEN: z.string().optional().default(''),
   VERCEL_TOKEN: z.string().optional().default(''),
@@ -45,6 +51,7 @@ export const partialEnvSchema = z.object({
   LLM_API_KEY: z.string().optional().default(''),
   LLM_BASE_URL: z.string().optional().default(''),
   LLM_MODEL: z.string().optional().default(''),
+  LLM_MAX_TOKENS: llmMaxTokensSchema,
 
   VERCEL_OIDC_TOKEN: z.string().optional().default(''),
   VERCEL_TOKEN: z.string().optional().default(''),

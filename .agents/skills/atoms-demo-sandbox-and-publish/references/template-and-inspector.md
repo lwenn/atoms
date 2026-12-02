@@ -6,8 +6,8 @@ Every starter file under `sandbox-template/template-files/` MUST match its strin
 
 ## Starter Files Overview (`sandbox-template/template-files/`)
 
-- `package.json`: Vite `^6.1.0`, React `^18.3.1`, `@types/react-dom@^18.3.7` (valid npm version), Tailwind CSS `^3.4.17`, `lucide-react`, `recharts`, `clsx`, `date-fns`.
-- `vite.config.ts`: React plugin (emits React 18 Fiber `_debugSource` in dev mode) + `server: { host: '0.0.0.0', port: 5173, allowedHosts: true, hmr: { protocol: 'wss', clientPort: 443 } }`.
+- `package.json`: Vite `^6.1.0`, `@vitejs/plugin-react-swc@^3.10.2` (avoids Babel `@babel/*` upstream publish breakage; `hydrateSandboxFiles` auto-migrates legacy `@vitejs/plugin-react` snapshots and `ensureViteRunning` verifies `node_modules/@vitejs/plugin-react-swc`), React `^18.3.1`, `@types/react-dom@^18.3.7` (valid npm version), Tailwind CSS `^3.4.17`, `lucide-react`, `recharts`, `clsx`, `date-fns`.
+- `vite.config.ts`: `@vitejs/plugin-react-swc` React plugin (`enforceViteConfig` auto-rewrites legacy `@vitejs/plugin-react` imports) + `server: { host: '0.0.0.0', port: 5173, allowedHosts: true, hmr: { protocol: 'wss', clientPort: 443 } }`.
 - `index.html`: `<script src="/atoms-inspector.js"></script>` first inside `<head>`.
 - `src/index.css` & `tailwind.config.js`: HSL CSS variables (`--background`, `--foreground`, `--primary`, `--primary-foreground`, `--card`, `--secondary`, `--muted`, `--border`, `--radius`, etc.) mapped to semantic Tailwind classes (`bg-background`, `bg-primary`, `rounded-lg`, etc.).
 - `src/main.tsx` & `src/App.tsx`: Clean dark starter placeholder.

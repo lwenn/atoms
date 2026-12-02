@@ -3,10 +3,9 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getDb } from '@/lib/db';
 import { messages, projects, snapshots } from '@/lib/db/schema';
-import { Sandbox } from '@vercel/sandbox';
 import {
   computeChangedFiles,
-  resolveSandboxAuth,
+  syncFilesToRunningSandbox,
 } from '@/lib/sandbox/manager';
 import { applyWriteGuard } from '@/lib/sandbox/write-guard';
 import { getRequestClientId, UnauthorizedError } from '@/lib/security/session';
@@ -84,23 +83,10 @@ export async function PUT(
     }
 
     // Sync to active sandbox if currently running (triggers Vite HMR)
-    let syncedToSandbox = false;
-    if (project.activeSandboxId) {
-      try {
-        const sbx = await Sandbox.get({
-          sandboxId: project.activeSandboxId,
-          ...resolveSandboxAuth(),
-        });
-        if (sbx.status === 'running') {
-          await sbx.writeFiles(
-            guarded.files.map((f) => ({ path: f.path, content: f.content }))
-          );
-          syncedToSandbox = true;
-        }
-      } catch {
-        // Sandbox may have expired; snapshot still persists safely
-      }
-    }
+    const syncedToSandbox = await syncFilesToRunningSandbox(
+      project.activeSandboxId,
+      guarded.files.map((f) => ({ path: f.path, content: f.content }))
+    );
 
     const changedFiles = computeChangedFiles(prevFiles, nextFiles);
     const nextVersion = project.currentVersion + 1;

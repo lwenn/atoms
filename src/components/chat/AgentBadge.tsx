@@ -1,40 +1,11 @@
 'use client';
 
+import { AGENT_ROLES } from '@/config/agents';
 import type { AgentName } from '@/types/chat';
-
-const AGENT_META: Record<
-  AgentName,
-  { label: string; roleTitle: string; initials: string; badgeClass: string }
-> = {
-  mike: {
-    label: 'Mike',
-    roleTitle: 'Team Leader',
-    initials: 'MK',
-    badgeClass: 'bg-amber-600 text-white',
-  },
-  emma: {
-    label: 'Emma',
-    roleTitle: 'Product Manager',
-    initials: 'EM',
-    badgeClass: 'bg-purple-600 text-white',
-  },
-  bob: {
-    label: 'Bob',
-    roleTitle: 'Architect',
-    initials: 'BB',
-    badgeClass: 'bg-emerald-600 text-white',
-  },
-  alex: {
-    label: 'Alex',
-    roleTitle: 'Engineer',
-    initials: 'AL',
-    badgeClass: 'bg-blue-600 text-white',
-  },
-};
 
 export function AgentBadge({ agent }: { agent?: string | null }) {
   const key = (agent?.toLowerCase() as AgentName) || 'alex';
-  const meta = AGENT_META[key] ?? AGENT_META.alex;
+  const meta = AGENT_ROLES[key] ?? AGENT_ROLES.alex;
 
   return (
     <div className="flex items-center gap-2">

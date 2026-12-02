@@ -1,11 +1,9 @@
+import { AGENT_ROLE_LIST, AGENT_ROLES } from '@/config/agents';
 import type { AgentMode, AgentName, PlanPayload } from '@/types/chat';
 
-export const ALL_AGENTS: readonly AgentName[] = [
-  'mike',
-  'emma',
-  'bob',
-  'alex',
-];
+export const ALL_AGENTS: readonly AgentName[] = AGENT_ROLE_LIST.map(
+  (r) => r.id
+);
 
 export type TriageMode = 'assist' | 'code' | 'plan';
 
@@ -36,10 +34,10 @@ export interface AgentMachineState {
 }
 
 export const ROLE_LABELS: Record<AgentName, string> = {
-  mike: 'Mike (Team Leader)',
-  emma: 'Emma (Product Manager)',
-  bob: 'Bob (Architect)',
-  alex: 'Alex (Engineer)',
+  mike: AGENT_ROLES.mike.displayName,
+  emma: AGENT_ROLES.emma.displayName,
+  bob: AGENT_ROLES.bob.displayName,
+  alex: AGENT_ROLES.alex.displayName,
 };
 
 export function formatHandoffMessage(

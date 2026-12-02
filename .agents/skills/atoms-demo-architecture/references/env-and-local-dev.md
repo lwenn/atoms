@@ -37,6 +37,7 @@
 | `LLM_API_KEY` | Required string | Model provider API key |
 | `LLM_BASE_URL` | Required URL | Provider base endpoint (e.g., `/v1` OpenAI-compatible) |
 | `LLM_MODEL` | Required string | Model ID (currently tested with DeepSeek) |
+| `LLM_MAX_TOKENS` | Coerced int `2048..65536`, default `8192` | Optional per-step output token cap for Engineer turns (keeps 8K models safe by default; raise for higher-ceiling thinking models) |
 | `VERCEL_OIDC_TOKEN` | Optional string | Auto-injected on Vercel prod; local dev pulls via `vercel env pull .env.local` (~12h TTL) |
 | `VERCEL_TOKEN`, `VERCEL_TEAM_ID`, `VERCEL_PROJECT_ID` | Optional strings | Explicit Sandbox auth fallback when all 3 are set |
 | `VERCEL_SANDBOX_SNAPSHOT_ID` | Optional string | Cached base snapshot ID from `npm run sandbox:snapshot` |

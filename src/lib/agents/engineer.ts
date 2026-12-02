@@ -1,12 +1,14 @@
 import 'server-only';
-import type { Sandbox } from '@vercel/sandbox';
 import { streamText, tool, type CoreMessage } from 'ai';
 import { z } from 'zod';
+import { ALEX_ENGINEER_SYSTEM_PROMPT } from '@/config/agents';
 import {
   normalizeWriteFilesArgs,
   repairEngineerToolCallArgs,
 } from '@/lib/agents/mentions';
 import { getAgentModel } from '@/lib/agents/model';
+import { getServerEnv } from '@/lib/env.server';
+import type { SandboxInstance } from '@/lib/infra/sandbox';
 import { ensureViteRunning } from '@/lib/sandbox/manager';
 import {
   applyWriteGuard,
@@ -28,7 +30,11 @@ export interface RunEngineerParams {
   architectContext?: string;
   selectedElement?: SelectedElementContext;
   errorContext?: ErrorContextPayload;
-  sandboxPromise: Promise<{ sandbox: Sandbox; sandboxId: string; previewUrl: string }>;
+  sandboxPromise: Promise<{
+    sandbox: SandboxInstance;
+    sandboxId: string;
+    previewUrl: string;
+  }>;
   abortSignal: AbortSignal;
   emit: (event: ChatStreamEvent) => void;
 }
@@ -40,26 +46,6 @@ export interface RunEngineerResult {
   aborted: boolean;
   finishReason?: string;
 }
-
-const ALEX_SYSTEM_PROMPT = `You are Alex, a senior full-stack React/TypeScript engineer inside Atoms.
-Your job is to build complete, visually polished, immediately interactive web applications inside the user's Vite + React 18 + TypeScript + Tailwind CSS sandbox.
-
-Environment & starter template facts:
-- Working directory already has Vite 6, React 18, TypeScript, Tailwind CSS, lucide-react, recharts, clsx, and date-fns installed.
-- Pre-seeded starter files already exist: \`package.json\`, \`tsconfig.json\`, \`tailwind.config.js\`, \`index.html\`, \`src/index.css\`, \`src/lib/atomsDB.ts\`, and \`src/App.tsx\`.
-- Do NOT waste turns calling \`readFile\` on standard starter config/boilerplate files (\`package.json\`, \`tsconfig.json\`, \`tailwind.config.js\`, \`index.html\`, \`src/lib/atomsDB.ts\`) unless diagnosing a concrete build error; start implementing right away (and only inspect \`src/App.tsx\` if modifying an existing custom app).
-- Do NOT run \`npm install\` unless you genuinely need an external npm package outside the pre-installed set.
-- Tailwind semantic theme tokens are configured: bg-background, text-foreground, bg-card, text-card-foreground, bg-primary, text-primary-foreground, bg-secondary, text-secondary-foreground, text-muted-foreground, border-border, rounded-lg, rounded-md. Always prefer these semantic classes for primary interactive colors and surfaces.
-- Never overwrite or delete \`public/atoms-inspector.js\` or \`src/lib/atomsDB.ts\`.
-- Persistent data: For apps that store user data (tasks, CRM items, notes, expenses, votes, etc.), ALWAYS use \`import { atomsDB } from './lib/atomsDB'\` (\`const col = atomsDB.collection<T>('name'); await col.list() / create() / update() / remove()\`). It automatically writes to Cloud BaaS inside Atoms and seamlessly falls back to namespaced \`localStorage\` offline.
-- Routing compatibility: Prefer React state navigation or hash routing (\`window.location.hash\`) over root-relative \`BrowserRouter\` paths so the app runs cleanly both in the sandbox and when published under a relative CDN path (\`vite build --base=./\`).
-
-Execution workflow:
-1. Call \`writeFiles\` in clean compact batches (typically 2-4 small related files per call, or 1 call for a large >150-line file) so the full app is written in 2-5 tool calls without hitting output token limits or wasting steps on tiny micro-files.
-2. Always update \`src/App.tsx\` to wire and render the complete application (never leave the default starter placeholder in \`src/App.tsx\`). Write complete, production-quality, zero-placeholder code.
-3. After writing files, ALWAYS call \`verifyBuild\` to run \`npx tsc --noEmit\` and verify the Vite dev server is healthy.
-4. If \`verifyBuild\` reports any TypeScript or build errors, fix them immediately and call \`verifyBuild\` again until \`ok: true\`.
-5. Finish with a concise summary in the same language as the user's prompt.`;
 
 export async function runEngineerTurn(
   params: RunEngineerParams
@@ -184,10 +170,10 @@ export async function runEngineerTurn(
 
     const result = streamText({
       model: getAgentModel(),
-      system: ALEX_SYSTEM_PROMPT,
+      system: ALEX_ENGINEER_SYSTEM_PROMPT,
       messages: passMessages,
       maxSteps: passMaxSteps,
-      maxTokens: 8192,
+      maxTokens: getServerEnv().LLM_MAX_TOKENS,
       abortSignal,
       experimental_repairToolCall: async ({ toolCall }) => {
         const repaired = repairEngineerToolCallArgs(
@@ -437,7 +423,7 @@ export async function runEngineerTurn(
         {
           role: 'user',
           content:
-            'The previous turn ended before writing any files (likely hit output token limit on a large tool call). Write files INCREMENTALLY now: 1-2 files per writeFiles call (starting with core module, then components, then src/App.tsx), then call verifyBuild.',
+            'The previous turn hit the single-turn output token limit before writing any files. Keep reasoning brief and write ONLY 1 compact file per writeFiles call (<=120 lines per file). Start by writing a clean working core/entry file first, then add remaining components in separate single-file calls, wire src/App.tsx, and finally call verifyBuild.',
         },
       ]);
     } else if (

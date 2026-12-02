@@ -1,6 +1,6 @@
 import 'server-only';
-import { del, list, put } from '@vercel/blob';
 import { getServerEnv } from '@/lib/env.server';
+import { getArtifactStorageProvider } from '@/lib/infra/storage';
 import {
   guessContentType,
   stripDevInspectorScript,
@@ -55,8 +55,8 @@ export async function publishProjectToBlob(params: {
 }): Promise<{ publishedUrl: string; fileCount: number; totalBytes: number }> {
   const { projectId, versionNumber, appOrigin } = params;
   const env = getServerEnv();
-  const blobToken = env.BLOB_READ_WRITE_TOKEN?.trim();
-  if (!blobToken) {
+  const storage = getArtifactStorageProvider();
+  if (!storage.isConfigured()) {
     throw new BlobNotConfiguredError();
   }
 
@@ -118,16 +118,13 @@ export async function publishProjectToBlob(params: {
         body = Buffer.from(cleaned, 'utf8');
       }
 
-      const blob = await put(`${prefix}/${rel}`, body, {
-        access: 'public',
-        addRandomSuffix: false,
-        allowOverwrite: true,
+      const uploaded = await storage.put(`${prefix}/${rel}`, body, {
         contentType: guessContentType(rel),
-        token: blobToken,
+        publicAccess: true,
       });
 
       if (rel === 'index.html') {
-        indexHtmlUrl = blob.url;
+        indexHtmlUrl = uploaded.url;
       }
     }
 
@@ -150,25 +147,14 @@ export async function publishProjectToBlob(params: {
 export async function deletePublishedBlobsBestEffort(
   projectId: string
 ): Promise<void> {
-  const blobToken = getServerEnv().BLOB_READ_WRITE_TOKEN?.trim();
-  if (!blobToken) return;
+  const storage = getArtifactStorageProvider();
+  if (!storage.isConfigured()) return;
 
   try {
-    let cursor: string | undefined;
-    do {
-      const res = await list({
-        prefix: `published/${projectId}/`,
-        cursor,
-        token: blobToken,
-      });
-      if (res.blobs.length > 0) {
-        await del(
-          res.blobs.map((b) => b.url),
-          { token: blobToken }
-        );
-      }
-      cursor = res.hasMore ? res.cursor : undefined;
-    } while (cursor);
+    const objects = await storage.list(`published/${projectId}/`);
+    if (objects.length > 0) {
+      await storage.deleteMany(objects.map((o) => o.url));
+    }
   } catch (err) {
     console.warn('[deletePublishedBlobsBestEffort]', err);
   }

@@ -1,16 +1,17 @@
 # LLM Providers & Multi-Agent Orchestration
 
-## Model Adapter (`src/lib/agents/model.ts`)
+## Model Adapter (`src/lib/agents/model.ts` & `src/lib/agents/reasoning-fetch.ts`)
 
 - `getAgentModel()` reads `getServerEnv()` (`server-only`):
   - `LLM_PROVIDER === 'anthropic'` -> `createAnthropic({ apiKey, baseURL })(LLM_MODEL)`
-  - Default (`'openai-compatible'`) -> `createOpenAICompatible({ name: 'atoms-llm', apiKey, baseURL })(LLM_MODEL)` so requests hit `/v1/chat/completions` cleanly (compatible with DeepSeek, Zhipu/BigModel, OpenAI-compatible gateways; avoids `/v1/responses` incompatibilities).
+  - Default (`'openai-compatible'`) -> `createOpenAICompatible({ name: 'atoms-llm', apiKey, baseURL, fetch: reasoningCompatibleFetch })(LLM_MODEL)` so requests hit `/v1/chat/completions` cleanly (compatible with DeepSeek, Zhipu/BigModel, OpenAI-compatible gateways; avoids `/v1/responses` incompatibilities).
+- **Thinking Mode (`reasoning_content`) Compatibility (`src/lib/agents/reasoning-fetch.ts`)**: `createReasoningCompatibleFetch()` wraps `fetch` with a zero-delay pass-through `TransformStream` (for SSE) and JSON inspector (for non-streaming) that caches `reasoning_content` per `tool_call.id` (bounded FIFO cache, max 500 entries) and re-injects it onto matching outgoing `assistant` `tool_calls` messages across multi-step `maxSteps` loops. Acts as a strict no-op for non-thinking models.
 
 ## Engineer Coding Loop (`src/lib/agents/engineer.ts`)
 
-- Entry point: `runEngineerTurn(params)` executes `streamText` with `maxSteps: 24`, `maxTokens: 8192`, `abortSignal`, and optional `architectContext`, `selectedElement`, and `errorContext`.
-- **System Prompt Rules (`ALEX_SYSTEM_PROMPT`)**:
-  - Pre-seeded starter files (`package.json`, `tsconfig.json`, `tailwind.config.js`, `index.html`, `src/index.css`, `src/lib/atomsDB.ts`, `src/App.tsx`) and pre-installed deps (`vite`, `react`, `lucide-react`, `recharts`, `clsx`, `date-fns`); skip redundant `readFile` checks on boilerplate config files, batch `2-4` small related files per `writeFiles` call, and always wire `src/App.tsx`.
+- Entry point: `runEngineerTurn(params)` executes `streamText` with `maxSteps: 24`, `maxTokens: getServerEnv().LLM_MAX_TOKENS` (default `8192`), `abortSignal`, and optional `architectContext`, `selectedElement`, and `errorContext`.
+- **System Prompt Rules (`ALEX_ENGINEER_SYSTEM_PROMPT` in `src/config/agents.ts`)**:
+  - Pre-seeded starter files (`package.json`, `tsconfig.json`, `tailwind.config.js`, `index.html`, `src/index.css`, `src/lib/atomsDB.ts`, `src/App.tsx`) and pre-installed deps (`vite`, `react`, `lucide-react`, `recharts`, `clsx`, `date-fns`); skip redundant `readFile` checks on boilerplate config files, keep each `writeFiles` call compact (`1-2` small files / `<=250` total lines, or `1` file for larger components), and always wire `src/App.tsx`.
   - Semantic Tailwind tokens only (`bg-background`, `text-foreground`, `bg-card`, `text-card-foreground`, `bg-primary`, `text-primary-foreground`, `bg-secondary`, `text-secondary-foreground`, `text-muted-foreground`, `border-border`, `rounded-lg`, `rounded-md`).
   - Never overwrite/delete `public/atoms-inspector.js` or `src/lib/atomsDB.ts`.
   - Use `atomsDB.collection('...')` for persistent CRUD data and React state or hash routing (`window.location.hash`) for Option B relative-path compatibility.
