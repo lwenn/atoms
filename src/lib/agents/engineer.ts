@@ -9,13 +9,21 @@ import {
   assertDeletablePath,
   normalizeSandboxPath,
 } from '@/lib/sandbox/write-guard';
-import type { ChatStreamEvent, ToolStep } from '@/types/chat';
+import type {
+  ChatStreamEvent,
+  ErrorContextPayload,
+  SelectedElementContext,
+  ToolStep,
+} from '@/types/chat';
 
 export interface RunEngineerParams {
   messageId: string;
   prompt: string;
   history: CoreMessage[];
   existingFilePaths: string[];
+  architectContext?: string;
+  selectedElement?: SelectedElementContext;
+  errorContext?: ErrorContextPayload;
   sandboxPromise: Promise<{ sandbox: Sandbox; sandboxId: string; previewUrl: string }>;
   abortSignal: AbortSignal;
   emit: (event: ChatStreamEvent) => void;
@@ -36,7 +44,8 @@ Environment facts:
 - Do NOT run \`npm install\` unless you genuinely need an external npm package outside that pre-installed set.
 - Tailwind semantic theme tokens are configured: bg-background, text-foreground, bg-card, text-card-foreground, bg-primary, text-primary-foreground, bg-secondary, text-secondary-foreground, text-muted-foreground, border-border, rounded-lg, rounded-md. Always prefer these semantic classes for primary interactive colors and surfaces.
 - Never overwrite or delete \`public/atoms-inspector.js\` or \`src/lib/atomsDB.ts\`.
-- For client-side persistence in generated apps when useful, you may import \`{ atomsDB }\` from \`./lib/atomsDB\` or use clean React state + localStorage.
+- Persistent data: For apps that store user data (tasks, CRM items, notes, expenses, votes, etc.), ALWAYS use \`import { atomsDB } from './lib/atomsDB'\` (\`const col = atomsDB.collection<T>('name'); await col.list() / create() / update() / remove()\`). It automatically writes to Cloud BaaS inside Atoms and seamlessly falls back to namespaced \`localStorage\` offline.
+- Routing compatibility: Prefer React state navigation or hash routing (\`window.location.hash\`) over root-relative \`BrowserRouter\` paths so the app runs cleanly both in the sandbox and when published under a relative CDN path (\`vite build --base=./\`).
 
 Execution workflow:
 1. Write complete, production-quality, zero-placeholder code using \`writeFiles\` (you can batch multiple files in one call, e.g., \`src/App.tsx\`, \`src/components/...\`). Never leave TODO stubs.
@@ -52,6 +61,9 @@ export async function runEngineerTurn(
     prompt,
     history,
     existingFilePaths,
+    architectContext,
+    selectedElement,
+    errorContext,
     sandboxPromise,
     abortSignal,
     emit,
@@ -111,11 +123,29 @@ export async function runEngineerTurn(
       ? `\n\nCurrent workspace files:\n${existingFilePaths.map((p) => `- ${p}`).join('\n')}`
       : '';
 
+  const contextSections: string[] = [prompt];
+  if (architectContext) {
+    contextSections.push(`\n\nTeam & Architecture Blueprint:\n${architectContext}`);
+  }
+  if (selectedElement) {
+    contextSections.push(
+      `\n\nSelected UI Element Target:\n${JSON.stringify(selectedElement, null, 2)}`
+    );
+  }
+  if (errorContext) {
+    contextSections.push(
+      `\n\nCaptured ${errorContext.source || 'runtime'} Error to Fix:\nMessage: ${errorContext.message}${errorContext.stack ? `\nStack:\n${errorContext.stack.slice(0, 3000)}` : ''}`
+    );
+  }
+  if (fileListNote) {
+    contextSections.push(fileListNote);
+  }
+
   const messages: CoreMessage[] = [
     ...history,
     {
       role: 'user',
-      content: `${prompt}${fileListNote}`,
+      content: contextSections.join(''),
     },
   ];
 
@@ -123,7 +153,7 @@ export async function runEngineerTurn(
     model: getAgentModel(),
     system: ALEX_SYSTEM_PROMPT,
     messages,
-    maxSteps: 10,
+    maxSteps: 12,
     abortSignal,
     tools: {
       writeFiles: tool({

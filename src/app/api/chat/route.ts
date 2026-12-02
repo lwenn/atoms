@@ -1,9 +1,15 @@
 import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import type { CoreMessage } from 'ai';
-import { and, desc, eq, lt, ne, or } from 'drizzle-orm';
+import { and, desc, eq, isNotNull, lt, ne, or } from 'drizzle-orm';
 import { z } from 'zod';
 import { runEngineerTurn } from '@/lib/agents/engineer';
+import {
+  parseMentionTarget,
+  runMikePlanTurn,
+  runRoleStreamTurn,
+  type PlanningRole,
+} from '@/lib/agents/roles';
 import { getDb } from '@/lib/db';
 import { messages, projects, snapshots } from '@/lib/db/schema';
 import {
@@ -12,7 +18,7 @@ import {
   ensureProjectSandbox,
 } from '@/lib/sandbox/manager';
 import { getRequestClientId, UnauthorizedError } from '@/lib/security/session';
-import type { ChatStreamEvent } from '@/types/chat';
+import type { ChatStreamEvent, PlanPayload } from '@/types/chat';
 
 export const maxDuration = 300;
 export const dynamic = 'force-dynamic';
@@ -22,12 +28,38 @@ const chatRequestSchema = z.object({
   projectId: z.string().uuid(),
   prompt: z.string().trim().min(1).max(16_000),
   workflowMode: z.enum(['build', 'plan']).optional().default('build'),
-  agentMode: z.enum(['team', 'engineer']).optional().default('engineer'),
+  agentMode: z.enum(['team', 'engineer']).optional().default('team'),
+  action: z
+    .enum(['chat', 'plan_approve', 'plan_revise', 'resolve_error'])
+    .optional()
+    .default('chat'),
+  targetAgent: z.enum(['mike', 'emma', 'bob', 'alex']).optional(),
+  selectedElement: z
+    .object({
+      tagName: z.string(),
+      textSnippet: z.string(),
+      className: z.string(),
+      domPath: z.string(),
+      sourceFile: z.string().optional(),
+      sourceLine: z.number().int().optional(),
+    })
+    .optional(),
+  errorContext: z
+    .object({
+      message: z.string(),
+      stack: z.string().optional(),
+      source: z.enum(['vite-compile', 'runtime']).optional(),
+    })
+    .optional(),
 });
 
 function summarizeTitleFromPrompt(prompt: string): string {
   const cleaned = prompt.replace(/\s+/g, ' ').trim();
   return cleaned.length > 48 ? `${cleaned.slice(0, 48)}...` : cleaned;
+}
+
+function isPlanningRole(agent?: string): agent is PlanningRole {
+  return agent === 'mike' || agent === 'emma' || agent === 'bob';
 }
 
 export async function POST(req: Request) {
@@ -44,7 +76,17 @@ export async function POST(req: Request) {
       );
     }
 
-    const { projectId, prompt } = parsed.data;
+    const {
+      projectId,
+      prompt,
+      workflowMode,
+      agentMode,
+      action,
+      targetAgent,
+      selectedElement,
+      errorContext,
+    } = parsed.data;
+    const appOrigin = new URL(req.url).origin;
     const db = getDb();
 
     const [project] = await db
@@ -66,6 +108,8 @@ export async function POST(req: Request) {
       .update(projects)
       .set({
         generationStatus: 'running',
+        workflowMode,
+        agentMode,
         updatedAt: new Date(),
       })
       .where(
@@ -98,23 +142,39 @@ export async function POST(req: Request) {
     // Load recent conversation history & latest snapshot for context
     const recentRows = await db
       .select({
+        id: messages.id,
         role: messages.role,
         content: messages.content,
+        planPayload: messages.planPayload,
       })
       .from(messages)
       .where(eq(messages.projectId, projectId))
       .orderBy(desc(messages.createdAt))
-      .limit(11);
+      .limit(15);
 
     // Exclude the newly inserted user message (first element in desc order)
-    const history: CoreMessage[] = recentRows
-      .slice(1)
-      .reverse()
+    const priorRows = recentRows.slice(1).reverse();
+    const history: CoreMessage[] = priorRows
       .filter((r) => (r.role === 'user' || r.role === 'assistant') && r.content)
       .map((r) => ({
         role: r.role as 'user' | 'assistant',
         content: r.content,
       }));
+
+    // Locate latest plan message if any (for plan_revise / plan_approve)
+    const planRows = await db
+      .select({
+        id: messages.id,
+        planPayload: messages.planPayload,
+      })
+      .from(messages)
+      .where(and(eq(messages.projectId, projectId), isNotNull(messages.planPayload)))
+      .orderBy(desc(messages.createdAt))
+      .limit(5);
+
+    const latestPendingPlan = planRows.find(
+      (r) => r.planPayload?.status === 'pending'
+    );
 
     const [latestSnapshot] = await db
       .select()
@@ -126,8 +186,11 @@ export async function POST(req: Request) {
     const prevFiles = latestSnapshot?.files ?? {};
     const existingFilePaths = Object.keys(prevFiles).sort();
 
+    const mention = parseMentionTarget(prompt);
+    const effectiveTarget = targetAgent ?? mention.targetAgent;
+    const effectivePrompt = mention.targetAgent ? mention.cleanedPrompt : prompt;
+
     const encoder = new TextEncoder();
-    const assistantMessageId = crypto.randomUUID();
     const combinedSignal = AbortSignal.any([
       req.signal,
       AbortSignal.timeout(260_000),
@@ -156,15 +219,109 @@ export async function POST(req: Request) {
         }, 15_000);
 
         try {
-          // Emit immediate agent-start (< 200ms)
-          emit({
-            type: 'agent-start',
-            messageId: assistantMessageId,
-            agent: 'alex',
-          });
+          // 1) Plan Mode (create or revise plan card, do not wake sandbox)
+          if (
+            workflowMode === 'plan' &&
+            action !== 'plan_approve' &&
+            action !== 'resolve_error' &&
+            !effectiveTarget
+          ) {
+            const mikeId = crypto.randomUUID();
+            emit({ type: 'agent-start', messageId: mikeId, agent: 'mike' });
 
-          // Start sandbox preparation in parallel with LLM planning/first tokens
-          const sandboxPromise = ensureProjectSandbox(projectId);
+            const planRes = await runMikePlanTurn({
+              messageId: mikeId,
+              prompt: effectivePrompt,
+              history,
+              isRevision: action === 'plan_revise' || Boolean(latestPendingPlan),
+              previousPlan: latestPendingPlan?.planPayload ?? planRows[0]?.planPayload,
+              abortSignal: combinedSignal,
+              emit,
+            });
+
+            if (latestPendingPlan?.planPayload && !planRes.aborted) {
+              const revisedPayload: PlanPayload = {
+                ...latestPendingPlan.planPayload,
+                status: 'revised',
+              };
+              await db
+                .update(messages)
+                .set({ planPayload: revisedPayload })
+                .where(eq(messages.id, latestPendingPlan.id));
+            }
+
+            const newPlanPayload: PlanPayload = {
+              ...planRes.plan,
+              status: 'pending',
+            };
+
+            if (planRes.text.trim() || !planRes.aborted) {
+              await db.insert(messages).values({
+                id: mikeId,
+                projectId,
+                role: 'assistant',
+                agentName: 'mike',
+                content: planRes.text.trim() || '已为您整理实现方案：',
+                planPayload: planRes.aborted ? null : newPlanPayload,
+              });
+            }
+
+            if (planRes.aborted) {
+              emit({ type: 'stopped' });
+            }
+            return;
+          }
+
+          // 2) Targeted non-Alex specialist (@Mike, @Emma, @Bob)
+          if (action !== 'resolve_error' && isPlanningRole(effectiveTarget)) {
+            const roleId = crypto.randomUUID();
+            emit({
+              type: 'agent-start',
+              messageId: roleId,
+              agent: effectiveTarget,
+            });
+
+            const roleRes = await runRoleStreamTurn({
+              agent: effectiveTarget,
+              messageId: roleId,
+              prompt: effectivePrompt,
+              history,
+              abortSignal: combinedSignal,
+              emit,
+            });
+
+            if (roleRes.text.trim()) {
+              await db.insert(messages).values({
+                id: roleId,
+                projectId,
+                role: 'assistant',
+                agentName: effectiveTarget,
+                content: roleRes.text.trim(),
+              });
+            }
+
+            if (roleRes.aborted) {
+              emit({ type: 'stopped' });
+            }
+            return;
+          }
+
+          // 3) Build path (plan_approve / resolve_error / Team SOP / Engineer / @Alex)
+          let approvedPlanNote = '';
+          if (action === 'plan_approve' && latestPendingPlan?.planPayload) {
+            const approvedPayload: PlanPayload = {
+              ...latestPendingPlan.planPayload,
+              status: 'approved',
+            };
+            await db
+              .update(messages)
+              .set({ planPayload: approvedPayload })
+              .where(eq(messages.id, latestPendingPlan.id));
+            approvedPlanNote = `\nApproved Plan:\n${JSON.stringify(approvedPayload, null, 2)}`;
+          }
+
+          // Wake/reuse sandbox in parallel with planning or first tokens
+          const sandboxPromise = ensureProjectSandbox(projectId, { appOrigin });
           sandboxPromise
             .then(({ sandboxId, previewUrl }) => {
               if (!sandboxEmitted) {
@@ -176,11 +333,75 @@ export async function POST(req: Request) {
               // Handled when awaited by engineer tools or completion path
             });
 
+          const shouldRunTeamSop =
+            agentMode === 'team' &&
+            action !== 'resolve_error' &&
+            effectiveTarget !== 'alex';
+
+          let architectContext = approvedPlanNote ? approvedPlanNote.trim() : '';
+
+          if (shouldRunTeamSop) {
+            const teamGoal = `${effectivePrompt}${approvedPlanNote}`;
+            const sopContextParts: string[] = [];
+            if (approvedPlanNote) sopContextParts.push(approvedPlanNote);
+
+            const rolesOrder: PlanningRole[] = ['mike', 'emma', 'bob'];
+            for (const role of rolesOrder) {
+              if (combinedSignal.aborted) {
+                emit({ type: 'stopped' });
+                return;
+              }
+              const roleMsgId = crypto.randomUUID();
+              emit({ type: 'agent-start', messageId: roleMsgId, agent: role });
+
+              const roleRes = await runRoleStreamTurn({
+                agent: role,
+                messageId: roleMsgId,
+                prompt: teamGoal,
+                context: sopContextParts.join('\n\n') || undefined,
+                history,
+                abortSignal: combinedSignal,
+                emit,
+              });
+
+              const trimmedRoleText = roleRes.text.trim();
+              if (trimmedRoleText) {
+                await db.insert(messages).values({
+                  id: roleMsgId,
+                  projectId,
+                  role: 'assistant',
+                  agentName: role,
+                  content: trimmedRoleText,
+                });
+                sopContextParts.push(`[${role.toUpperCase()}]:\n${trimmedRoleText}`);
+              }
+
+              if (roleRes.aborted) {
+                emit({ type: 'stopped' });
+                return;
+              }
+            }
+
+            architectContext = sopContextParts.join('\n\n');
+          }
+
+          // Run Alex Engineer coding turn
+          const alexMessageId = crypto.randomUUID();
+          emit({ type: 'agent-start', messageId: alexMessageId, agent: 'alex' });
+
+          const engineerPrompt =
+            action === 'resolve_error'
+              ? `Please diagnose and fix the captured error:\n${effectivePrompt}`
+              : `${effectivePrompt}${approvedPlanNote}`;
+
           const turnResult = await runEngineerTurn({
-            messageId: assistantMessageId,
-            prompt,
+            messageId: alexMessageId,
+            prompt: engineerPrompt,
             history,
             existingFilePaths,
+            architectContext: architectContext || undefined,
+            selectedElement,
+            errorContext,
             sandboxPromise,
             abortSignal: combinedSignal,
             emit,
@@ -206,7 +427,7 @@ export async function POST(req: Request) {
 
             const nextFiles = await collectProjectFiles(sandbox);
             const changedFiles = computeChangedFiles(prevFiles, nextFiles);
-            const summary = summarizeTitleFromPrompt(prompt);
+            const summary = summarizeTitleFromPrompt(effectivePrompt);
             const nextVersion = project.currentVersion + 1;
 
             await db.transaction(async (tx) => {
@@ -230,7 +451,7 @@ export async function POST(req: Request) {
                 .where(eq(projects.id, projectId));
 
               await tx.insert(messages).values({
-                id: assistantMessageId,
+                id: alexMessageId,
                 projectId,
                 role: 'assistant',
                 agentName: 'alex',
@@ -252,7 +473,7 @@ export async function POST(req: Request) {
             }
           } else if (finalText || turnResult.toolSteps.length > 0) {
             await db.insert(messages).values({
-              id: assistantMessageId,
+              id: alexMessageId,
               projectId,
               role: 'assistant',
               agentName: 'alex',

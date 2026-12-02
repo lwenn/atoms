@@ -1,13 +1,20 @@
 # API Routes & SSE Stream Contracts
 
-## Implemented M1 Routes
+## Implemented Routes (M1 + M2)
 
 | Route | Methods | Auth / Guards | Key Behavior |
 | :--- | :--- | :--- | :--- |
 | `/api/projects` | `GET`, `POST` | `getRequestClientId(req)` | `GET`: lists caller's projects ordered by `updatedAt` desc. `POST`: creates project (`title`, `description`, `workflowMode`, `agentMode`). |
-| `/api/projects/[id]` | `GET`, `PATCH`, `DELETE` | Read: owner or `isPublished`; Write: owner only (`403` otherwise) | `GET`: returns `project`, ordered `messages`, and `latestSnapshot` metadata (`fileCount`, excluding full `files` map). `PATCH`: updates `title`/`description`. `DELETE`: deletes DB row (cascades) and calls `stopSandboxBestEffort`. |
-| `/api/projects/[id]/sandbox/wake` | `POST` | `maxDuration = 120`; currently allows owner or `isPublished` *(planned M2: owner-only once `/p/[id]` uses Blob CDN)* | Calls `ensureProjectSandbox(id)` with Postgres atomic `waking` lock and returns `{ sandboxId, previewUrl, status: 'ready' }`. |
-| `/api/chat` | `POST` | `maxDuration = 300`, `runtime = 'nodejs'`, owner only (`403`) | SSE streaming orchestration (see protocol below). |
+| `/api/projects/[id]` | `GET`, `PATCH`, `DELETE` | Read: owner or `isPublished`; Write: owner only (`403`) | `GET`: returns `project`, ordered `messages`, `files`, `changedFiles`, and `latestSnapshot` metadata. `PATCH`: updates `title`/`description`. `DELETE`: deletes DB row, stops sandbox, and cleans Blob assets. |
+| `/api/projects/[id]/files` | `PUT` | Owner only (`403`) | Applies `applyWriteGuard`, syncs to running sandbox (triggering HMR), and saves `Version N+1` snapshot + system message in DB transaction. |
+| `/api/projects/[id]/records` | `GET`, `POST`, `PATCH`, `DELETE` | Owner only (`403`) | Powers right-pane `DatabasePanel` (list collections/records, insert, patch, delete single record or clear collection). |
+| `/api/projects/[id]/publish` | `POST`, `DELETE` | `maxDuration = 180`, Owner only (`403`) | `POST`: runs Option B `vite build --base=./` + Vercel Blob upload (`503` if `BLOB_READ_WRITE_TOKEN` unset). `DELETE`: unpublishes and cleans Blobs. |
+| `/api/published/[id]` | `GET` | Public when `isPublished = true` | Fetches Blob `publishedUrl` HTML, strips dev inspector, injects `<base href=".../vN/">` + opaque-origin `Storage` shim, and serves with `Content-Disposition: inline` & restrictive CSP. |
+| `/api/projects/[id]/sandbox/wake` | `POST` | `maxDuration = 120`, Owner only (`403`) | Calls `ensureProjectSandbox(id, { appOrigin })` with Postgres atomic `waking` lock and injects BaaS `.env.local`. |
+| `/api/projects/[id]/sandbox/logs` | `GET` | Owner only (`403`) | Reads `/tmp/atoms-terminal.log` incrementally from `?cursor=<byteOffset>`. |
+| `/api/chat` | `POST` | `maxDuration = 300`, `runtime = 'nodejs'`, Owner only (`403`) | SSE multi-agent orchestration (Plan mode, Team 4-role SOP, `@role`, `resolve_error`). |
+| `/api/baas/[projectId]/[collection]` | `OPTIONS`, `GET`, `POST` | `X-Atoms-App-Token` + CORS + IP rate-limit | Publicly reachable BaaS gateway with strict `projectId`-scoped HMAC auth and quotas. |
+| `/api/baas/[projectId]/[collection]/[recordId]` | `OPTIONS`, `PATCH`, `DELETE` | `X-Atoms-App-Token` + CORS + IP rate-limit | Updates/deletes record scoped by `(id, projectId, collection)`. |
 
 ## `/api/chat` Execution & Concurrency Protocol (`src/app/api/chat/route.ts`)
 
@@ -28,13 +35,7 @@
 - `ChatRequestPayload`: `{ projectId, prompt, workflowMode, agentMode, action?: 'chat' | 'plan_approve' | 'plan_revise' | 'resolve_error', targetAgent?: 'mike' | 'emma' | 'bob' | 'alex', selectedElement?, errorContext? }`
 - `ChatStreamEvent`: `agent-start`, `text-delta`, `plan-card`, `tool-step`, `terminal-chunk`, `sandbox-ready`, `version-created`, `stopped`, `error`.
 
-## Planned M2 / M3 Routes (Not Yet Implemented)
+## Planned M3 Routes (Not Yet Implemented)
 
-- **M2 BaaS & Publish**:
-  - `POST / DELETE /api/projects/[id]/publish` (`maxDuration = 180`, Option B `vite build` + Vercel Blob upload/cleanup)
-  - `GET / POST / PATCH / DELETE /api/projects/[id]/records` (`Database` tab)
-  - `GET / POST / OPTIONS /api/baas/[projectId]/[collection]` & `PATCH / DELETE / OPTIONS /api/baas/[projectId]/[collection]/[recordId]`
-  - `PUT /api/projects/[id]/files` (`Code` manual save + HMR), `GET /api/projects/[id]/sandbox/logs` (`?cursor=`)
-- **M3 Versions & Discover**:
-  - `GET /api/projects/[id]/versions`, `GET / POST /api/projects/[id]/versions/[v]`
-  - `GET /api/projects/discover`, `POST /api/projects/[id]/remix`
+- `GET /api/projects/[id]/versions`, `GET / POST /api/projects/[id]/versions/[v]`
+- `GET /api/projects/discover`, `POST /api/projects/[id]/remix`

@@ -3,35 +3,74 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
-  type KeyboardEvent,
 } from 'react';
+import JSZip from 'jszip';
 import {
   AlertCircle,
+  AtSign,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Code2,
+  Database,
+  Download,
   ExternalLink,
+  Eye,
+  FileCheck2,
   Layers,
   Loader2,
   Monitor,
   PanelLeft,
+  Rocket,
   RotateCw,
   Send,
   Smartphone,
   Square,
+  Tablet,
+  Terminal,
   TerminalSquare,
+  Users,
 } from 'lucide-react';
+import { AgentBadge } from '@/components/chat/AgentBadge';
+import { IssueReportBar } from '@/components/chat/IssueReportBar';
+import { prepareChatMarkdown } from '@/components/chat/markdown-utils';
+import { MarkdownContent } from '@/components/chat/MarkdownContent';
+import { insertMentionTrigger } from '@/components/chat/mention-utils';
+import { MentionTextarea } from '@/components/chat/MentionTextarea';
+import { PlanCard } from '@/components/chat/PlanCard';
 import { Sidebar } from '@/components/sidebar/Sidebar';
-import type { ChatStreamEvent, ToolStep } from '@/types/chat';
+import { CodePanel } from '@/components/workspace/CodePanel';
+import {
+  ConsoleDrawer,
+  type ConsoleEntry,
+} from '@/components/workspace/ConsoleDrawer';
+import { DatabasePanel } from '@/components/workspace/DatabasePanel';
+import { PublishModal } from '@/components/workspace/PublishModal';
+import { TerminalPanel } from '@/components/workspace/TerminalPanel';
+import type {
+  AgentMode,
+  ChangedFile,
+  ChatStreamEvent,
+  ErrorContextPayload,
+  PlanPayload,
+  ToolStep,
+  WorkflowMode,
+} from '@/types/chat';
 
 interface ProjectRecord {
   id: string;
   title: string;
+  workflowMode: WorkflowMode;
+  agentMode: AgentMode;
   currentVersion: number;
   sandboxStatus: string;
   previewUrl: string | null;
+  isPublished: boolean;
+  publishedUrl: string | null;
+  publishedVersion: number | null;
 }
 
 interface WorkspaceMessage {
@@ -39,16 +78,19 @@ interface WorkspaceMessage {
   role: 'user' | 'assistant' | 'system';
   agentName: string | null;
   content: string;
+  planPayload?: PlanPayload | null;
   toolSteps?: ToolStep[] | null;
   relatedVersion?: number | null;
 }
+
+type RightTab = 'preview' | 'code' | 'database' | 'terminal';
 
 function StepAccordion({ steps }: { steps: ToolStep[] }) {
   const [open, setOpen] = useState(true);
   if (steps.length === 0) return null;
 
   return (
-    <div className="mt-2.5 rounded-xl border border-zinc-800 bg-zinc-900/70 overflow-hidden">
+    <div className="mt-2 rounded-xl border border-zinc-800 bg-zinc-900/70 overflow-hidden">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
@@ -103,31 +145,126 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
 
   const [project, setProject] = useState<ProjectRecord | null>(null);
   const [messages, setMessages] = useState<WorkspaceMessage[]>([]);
+  const [files, setFiles] = useState<Record<string, string>>({});
+  const [changedFiles, setChangedFiles] = useState<ChangedFile[]>([]);
   const [loadingProject, setLoadingProject] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
+  const [workflowMode, setWorkflowMode] = useState<WorkflowMode>('build');
+  const [agentMode, setAgentMode] = useState<AgentMode>('team');
+
+  const [activeTab, setActiveTab] = useState<RightTab>('preview');
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [sandboxState, setSandboxState] = useState<
     'idle' | 'waking' | 'building' | 'ready' | 'error'
   >('idle');
-  const [viewport, setViewport] = useState<'desktop' | 'mobile'>('desktop');
+  const [viewport, setViewport] = useState<'desktop' | 'tablet' | 'mobile'>('desktop');
   const [iframeKey, setIframeKey] = useState(0);
+  const [routePath, setRoutePath] = useState('/');
+
+  const [consoleOpen, setConsoleOpen] = useState(false);
+  const [consoleEntries, setConsoleEntries] = useState<ConsoleEntry[]>([]);
+  const [terminalChunks, setTerminalChunks] = useState<string[]>([]);
+  const [capturedIssue, setCapturedIssue] = useState<ErrorContextPayload | null>(
+    null
+  );
+
+  const [publishModalOpen, setPublishModalOpen] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   const [input, setInput] = useState('');
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamError, setStreamError] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const initializedRef = useRef(false);
 
-  const scrollToBottom = useCallback(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, []);
+  const consoleErrorCount = useMemo(
+    () => consoleEntries.filter((e) => e.level === 'error').length,
+    [consoleEntries]
+  );
 
   useEffect(() => {
-    scrollToBottom();
-  }, [messages, scrollToBottom]);
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages]);
+
+  // Listen to cross-origin atoms-inspector postMessages
+  useEffect(() => {
+    function handleMessage(event: MessageEvent) {
+      const msg = event.data as
+        | { source?: string; type?: string; payload?: Record<string, unknown> }
+        | undefined;
+      if (!msg || msg.source !== 'atoms-inspector') return;
+
+      if (previewUrl) {
+        try {
+          if (event.origin !== new URL(previewUrl).origin) return;
+        } catch {
+          return;
+        }
+      }
+
+      if (msg.type === 'ATOMS_CONSOLE_LOG' && msg.payload) {
+        const level = (msg.payload.level as ConsoleEntry['level']) || 'log';
+        const args = Array.isArray(msg.payload.args)
+          ? msg.payload.args.map(String).join(' ')
+          : '';
+        setConsoleEntries((prev) => [
+          ...prev.slice(-199),
+          {
+            id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            level,
+            text: args,
+            timestamp: Number(msg.payload?.timestamp ?? Date.now()),
+          },
+        ]);
+      } else if (msg.type === 'ATOMS_RUNTIME_ERROR' && msg.payload) {
+        const errMessage = String(msg.payload.message || 'Unknown error');
+        const errStack = msg.payload.stack ? String(msg.payload.stack) : undefined;
+        const errSource =
+          msg.payload.source === 'vite-compile' ? 'vite-compile' : 'runtime';
+        setCapturedIssue({
+          message: errMessage,
+          stack: errStack,
+          source: errSource,
+        });
+        setConsoleEntries((prev) => [
+          ...prev.slice(-199),
+          {
+            id: `err_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            level: 'error',
+            text: errMessage,
+            timestamp: Date.now(),
+          },
+        ]);
+      } else if (msg.type === 'ATOMS_ROUTE_CHANGE' && msg.payload) {
+        const nextPath = String(msg.payload.path || '/');
+        setRoutePath(nextPath);
+      }
+    }
+
+    window.addEventListener('message', handleMessage);
+    return () => window.removeEventListener('message', handleMessage);
+  }, [previewUrl]);
+
+  const syncProjectFromServer = useCallback(async () => {
+    const res = await fetch(`/api/projects/${projectId}`, { cache: 'no-store' });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      project?: ProjectRecord;
+      messages?: WorkspaceMessage[];
+      files?: Record<string, string>;
+      changedFiles?: ChangedFile[];
+    };
+    if (data.project) setProject(data.project);
+    if (data.messages) setMessages(data.messages);
+    if (data.files) setFiles(data.files);
+    if (data.changedFiles) setChangedFiles(data.changedFiles);
+    return data;
+  }, [projectId]);
 
   const wakeSandbox = useCallback(async () => {
     setSandboxState('waking');
@@ -154,13 +291,31 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
   }, [projectId]);
 
   const sendPrompt = useCallback(
-    async (promptText: string) => {
+    async (
+      promptText: string,
+      opts?: {
+        action?: 'chat' | 'plan_approve' | 'plan_revise' | 'resolve_error';
+        workflowModeOverride?: WorkflowMode;
+        agentModeOverride?: AgentMode;
+        errorContext?: ErrorContextPayload;
+      }
+    ) => {
       const trimmed = promptText.trim();
       if (!trimmed || isStreaming) return;
 
+      const activeWorkflow = opts?.workflowModeOverride ?? workflowMode;
+      const activeAgentMode = opts?.agentModeOverride ?? agentMode;
+      const action = opts?.action ?? 'chat';
+      const willBuild =
+        activeWorkflow === 'build' ||
+        action === 'plan_approve' ||
+        action === 'resolve_error';
+
       setStreamError(null);
       setIsStreaming(true);
-      setSandboxState((prev) => (prev === 'ready' ? 'building' : 'waking'));
+      if (willBuild) {
+        setSandboxState((prev) => (prev === 'ready' ? 'building' : 'waking'));
+      }
 
       const userMsgId = `local_user_${Date.now()}`;
       setMessages((prev) => [
@@ -177,6 +332,7 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
       abortRef.current = controller;
 
       let activeAssistantId: string | null = null;
+      let shouldRefreshFiles = false;
 
       try {
         const res = await fetch('/api/chat', {
@@ -185,8 +341,10 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
           body: JSON.stringify({
             projectId,
             prompt: trimmed,
-            workflowMode: 'build',
-            agentMode: 'engineer',
+            workflowMode: activeWorkflow,
+            agentMode: activeAgentMode,
+            action,
+            ...(opts?.errorContext ? { errorContext: opts.errorContext } : {}),
           }),
           signal: controller.signal,
         });
@@ -224,6 +382,14 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
                   : m
               )
             );
+          } else if (ev.type === 'plan-card') {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === ev.messageId
+                  ? { ...m, planPayload: { ...ev.plan, status: 'pending' } }
+                  : m
+              )
+            );
           } else if (ev.type === 'tool-step') {
             setMessages((prev) =>
               prev.map((m) => {
@@ -235,10 +401,14 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
                 return { ...m, toolSteps: steps };
               })
             );
+          } else if (ev.type === 'terminal-chunk') {
+            setTerminalChunks((prev) => [...prev.slice(-199), ev.chunk]);
           } else if (ev.type === 'sandbox-ready') {
             setPreviewUrl(ev.previewUrl);
             setSandboxState('ready');
           } else if (ev.type === 'version-created') {
+            shouldRefreshFiles = true;
+            setCapturedIssue(null);
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === activeAssistantId
@@ -262,6 +432,7 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
             setSidebarRefresh((n) => n + 1);
           } else if (ev.type === 'stopped') {
             if (ev.savedPartialVersion !== undefined) {
+              shouldRefreshFiles = true;
               setMessages((prev) =>
                 prev.map((m) =>
                   m.id === activeAssistantId
@@ -279,7 +450,7 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
             }
           } else if (ev.type === 'error') {
             setStreamError(ev.message);
-            setSandboxState('error');
+            if (willBuild) setSandboxState('error');
           }
         };
 
@@ -306,27 +477,20 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
             }
           }
         }
+
+        if (shouldRefreshFiles) {
+          await syncProjectFromServer();
+        }
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') {
-          // Stopped by user — refresh project state from DB to sync partial snapshot
-          const syncRes = await fetch(`/api/projects/${projectId}`, {
-            cache: 'no-store',
-          }).catch(() => null);
-          if (syncRes?.ok) {
-            const syncData = (await syncRes.json()) as {
-              project?: ProjectRecord;
-              messages?: WorkspaceMessage[];
-            };
-            if (syncData.project) setProject(syncData.project);
-            if (syncData.messages) setMessages(syncData.messages);
-            setSidebarRefresh((n) => n + 1);
-            setIframeKey((k) => k + 1);
-          }
+          await syncProjectFromServer();
+          setSidebarRefresh((n) => n + 1);
+          setIframeKey((k) => k + 1);
         } else {
           setStreamError(
             err instanceof Error ? err.message : '生成过程发生异常'
           );
-          setSandboxState('error');
+          if (willBuild) setSandboxState('error');
         }
       } finally {
         abortRef.current = null;
@@ -334,7 +498,7 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
         setSandboxState((prev) => (prev === 'building' ? 'ready' : prev));
       }
     },
-    [isStreaming, projectId]
+    [agentMode, isStreaming, projectId, syncProjectFromServer, workflowMode]
   );
 
   useEffect(() => {
@@ -350,20 +514,48 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
         const data = (await res.json()) as {
           project?: ProjectRecord;
           messages?: WorkspaceMessage[];
+          files?: Record<string, string>;
+          changedFiles?: ChangedFile[];
           error?: string;
         };
         if (!res.ok || !data.project) {
           throw new Error(data.error || '无法加载项目');
         }
         setProject(data.project);
+        setWorkflowMode(data.project.workflowMode);
+        setAgentMode(data.project.agentMode);
         setMessages(data.messages ?? []);
+        setFiles(data.files ?? {});
+        setChangedFiles(data.changedFiles ?? []);
 
         const pendingKey = `atoms_pending_prompt_${projectId}`;
-        const pendingPrompt = sessionStorage.getItem(pendingKey);
-        if (pendingPrompt) {
+        const rawPending = sessionStorage.getItem(pendingKey);
+        if (rawPending) {
           sessionStorage.removeItem(pendingKey);
           setLoadingProject(false);
-          void sendPrompt(pendingPrompt);
+          let pendingPrompt = rawPending;
+          let pendingWf = data.project.workflowMode;
+          let pendingAm = data.project.agentMode;
+          try {
+            const parsed = JSON.parse(rawPending) as {
+              prompt?: string;
+              workflowMode?: WorkflowMode;
+              agentMode?: AgentMode;
+            };
+            if (parsed.prompt) {
+              pendingPrompt = parsed.prompt;
+              if (parsed.workflowMode) pendingWf = parsed.workflowMode;
+              if (parsed.agentMode) pendingAm = parsed.agentMode;
+            }
+          } catch {
+            // plain string fallback
+          }
+          setWorkflowMode(pendingWf);
+          setAgentMode(pendingAm);
+          void sendPrompt(pendingPrompt, {
+            workflowModeOverride: pendingWf,
+            agentModeOverride: pendingAm,
+          });
           return;
         }
 
@@ -380,19 +572,72 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
     void loadProject();
   }, [projectId, sendPrompt, wakeSandbox]);
 
+  async function handleExportZip() {
+    if (exporting || Object.keys(files).length === 0) return;
+    setExporting(true);
+    try {
+      const zip = new JSZip();
+      for (const [filePath, content] of Object.entries(files)) {
+        zip.file(filePath, content);
+      }
+      const blob = await zip.generateAsync({ type: 'blob' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const slug = (project?.title || 'atoms-app')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'atoms-app';
+      a.href = url;
+      a.download = `${slug}-v${project?.currentVersion ?? 0}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  function postToPreview(type: string, payload?: unknown) {
+    if (!previewUrl || !iframeRef.current?.contentWindow) return;
+    try {
+      const targetOrigin = new URL(previewUrl).origin;
+      iframeRef.current.contentWindow.postMessage(
+        { source: 'atoms-host', type, payload },
+        targetOrigin
+      );
+    } catch {
+      // ignore invalid URL
+    }
+  }
+
   function handleStop() {
     abortRef.current?.abort();
   }
 
-  function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      if (input.trim() && !isStreaming) {
-        const next = input;
-        setInput('');
-        void sendPrompt(next);
-      }
+  function handleSubmitInput() {
+    if (input.trim() && !isStreaming) {
+      const next = input;
+      setInput('');
+      void sendPrompt(next);
     }
+  }
+
+  function handleMentionTrigger() {
+    if (isStreaming) return;
+    const el = composerRef.current;
+    const cursor =
+      el && document.activeElement === el
+        ? (el.selectionStart ?? input.length)
+        : input.length;
+    const { nextValue, nextCursor } = insertMentionTrigger(input, cursor);
+    setInput(nextValue);
+    requestAnimationFrame(() => {
+      const target = composerRef.current;
+      if (!target) return;
+      target.setSelectionRange(nextCursor, nextCursor);
+      target.focus();
+    });
   }
 
   if (loadError) {
@@ -420,7 +665,7 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
       <div className="flex-1 flex flex-col min-w-0">
         {/* Top Workspace Toolbar */}
         <header className="h-12 shrink-0 border-b border-zinc-800 bg-[#141417] px-3 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={() => setSidebarCollapsed((v) => !v)}
@@ -454,7 +699,7 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
               {sandboxState === 'ready'
                 ? 'Ready'
                 : sandboxState === 'waking'
-                  ? 'Waking Sandbox...'
+                  ? 'Waking...'
                   : sandboxState === 'building'
                     ? 'Building...'
                     : sandboxState === 'error'
@@ -463,63 +708,68 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5">
-            <div className="flex items-center rounded-lg border border-zinc-800 bg-[#1f1f23] p-0.5">
+          {/* Center Tabs */}
+          <div className="hidden md:flex items-center rounded-lg border border-zinc-800 bg-[#1f1f23] p-0.5 text-xs">
+            {(
+              [
+                { id: 'preview', label: 'Preview', Icon: Eye },
+                { id: 'code', label: 'Code', Icon: Code2 },
+                { id: 'database', label: 'Database', Icon: Database },
+                { id: 'terminal', label: 'Terminal', Icon: Terminal },
+              ] as const
+            ).map(({ id, label, Icon }) => (
               <button
+                key={id}
                 type="button"
-                onClick={() => setViewport('desktop')}
-                title="桌面视图"
-                className={`p-1.5 rounded-md transition-colors ${
-                  viewport === 'desktop'
-                    ? 'bg-zinc-700 text-white'
+                onClick={() => setActiveTab(id)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md transition-colors ${
+                  activeTab === id
+                    ? 'bg-zinc-700 text-white font-medium'
                     : 'text-zinc-400 hover:text-zinc-200'
                 }`}
               >
-                <Monitor className="w-3.5 h-3.5" />
+                <Icon className="w-3.5 h-3.5" />
+                {label}
               </button>
-              <button
-                type="button"
-                onClick={() => setViewport('mobile')}
-                title="手机视图"
-                className={`p-1.5 rounded-md transition-colors ${
-                  viewport === 'mobile'
-                    ? 'bg-zinc-700 text-white'
-                    : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                <Smartphone className="w-3.5 h-3.5" />
-              </button>
-            </div>
+            ))}
+          </div>
+
+          {/* Right Delivery Actions */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={exporting || Object.keys(files).length === 0}
+              onClick={() => void handleExportZip()}
+              title="导出离线可运行源码 ZIP"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#1f1f23] hover:bg-zinc-800 disabled:opacity-40 px-2.5 py-1.5 text-xs text-zinc-200 transition-colors"
+            >
+              {exporting ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Download className="w-3.5 h-3.5" />
+              )}
+              <span className="hidden sm:inline">Export ZIP</span>
+            </button>
 
             <button
               type="button"
-              onClick={() => setIframeKey((k) => k + 1)}
-              disabled={!previewUrl}
-              title="刷新预览"
-              className="p-1.5 rounded-lg border border-zinc-800 bg-[#1f1f23] text-zinc-300 hover:bg-zinc-800 disabled:opacity-40 transition-colors"
+              onClick={() => setPublishModalOpen(true)}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                project?.isPublished
+                  ? 'border border-emerald-500/40 bg-emerald-600/20 text-emerald-200 hover:bg-emerald-600/30'
+                  : 'bg-blue-600 hover:bg-blue-500 text-white'
+              }`}
             >
-              <RotateCw className="w-3.5 h-3.5" />
+              <Rocket className="w-3.5 h-3.5" />
+              <span>{project?.isPublished ? 'Published' : 'Publish'}</span>
             </button>
-
-            {previewUrl && (
-              <a
-                href={previewUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                title="在新标签页打开"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#1f1f23] hover:bg-zinc-800 px-2.5 py-1.5 text-xs text-zinc-200 transition-colors"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Open</span>
-              </a>
-            )}
           </div>
         </header>
 
         {/* Split-Pane Main Workspace */}
         <div className="flex-1 flex min-h-0">
           {/* Left Chat Stream Pane */}
-          <section className="w-[42%] min-w-[340px] max-w-[560px] border-r border-zinc-800 flex flex-col bg-[#18181b]">
+          <section className="w-[40%] min-w-[330px] max-w-[540px] border-r border-zinc-800 flex flex-col bg-[#18181b]">
             <div className="flex-1 overflow-y-auto p-4 space-y-4">
               {loadingProject ? (
                 <div className="flex items-center justify-center py-12 text-xs text-zinc-500 gap-2">
@@ -529,9 +779,11 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
               ) : messages.length === 0 ? (
                 <div className="rounded-xl border border-zinc-800 bg-[#1f1f23] p-5 text-xs text-zinc-400 space-y-2">
                   <div className="text-sm font-medium text-zinc-200">
-                    Alex · Engineer 已就绪
+                    Atoms Multi-Agent Team 已就绪
                   </div>
-                  <p>在下方输入你想开发的应用需求或修改指令，右侧将实时渲染运行结果。</p>
+                  <p>
+                    在下方输入需求（支持 <code className="text-zinc-200">Plan</code> 先出方案、<code className="text-zinc-200">Team SOP</code> 接力构建或 <code className="text-zinc-200">@Mike/@Emma/@Bob/@Alex</code> 点名协作）。
+                  </p>
                 </div>
               ) : (
                 messages.map((msg) =>
@@ -541,49 +793,77 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
                         {msg.content}
                       </div>
                     </div>
-                  ) : (
-                    <div key={msg.id} className="space-y-2">
-                      <div className="flex items-center gap-2">
-                        <div className="w-6 h-6 rounded-full bg-blue-600 text-[10px] font-bold text-white flex items-center justify-center">
-                          AL
-                        </div>
-                        <span className="text-xs font-medium text-zinc-200">
-                          Alex
-                        </span>
-                        <span className="text-[11px] text-zinc-500">
-                          Engineer
-                        </span>
-                      </div>
-
-                      <div className="pl-8 space-y-2">
-                        {msg.toolSteps && msg.toolSteps.length > 0 && (
-                          <StepAccordion steps={msg.toolSteps} />
-                        )}
-
-                        {msg.content ? (
-                          <div className="rounded-xl border border-zinc-800 bg-[#1f1f23] px-3.5 py-2.5 text-sm text-zinc-200 whitespace-pre-wrap leading-relaxed">
-                            {msg.content}
-                          </div>
-                        ) : (
-                          isStreaming && (
-                            <div className="flex items-center gap-2 text-xs text-zinc-400 py-1">
-                              <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-400" />
-                              Alex 正在分析并编写代码...
-                            </div>
-                          )
-                        )}
-
-                        {msg.relatedVersion !== null &&
-                          msg.relatedVersion !== undefined && (
-                            <div className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs text-emerald-300">
-                              <Layers className="w-3.5 h-3.5" />
-                              <span>
-                                Version {msg.relatedVersion} 已保存至云端快照
-                              </span>
-                            </div>
-                          )}
-                      </div>
+                  ) : msg.role === 'system' ? (
+                    <div
+                      key={msg.id}
+                      className="text-center text-[11px] text-zinc-500 py-1"
+                    >
+                      {msg.content}
+                      {msg.relatedVersion ? ` (v${msg.relatedVersion})` : ''}
                     </div>
+                  ) : (
+                    (() => {
+                      const markdownBody = msg.content
+                        ? prepareChatMarkdown(msg.content, {
+                            stripPlanJson: Boolean(msg.planPayload),
+                          })
+                        : '';
+                      return (
+                        <div key={msg.id} className="space-y-2">
+                          <AgentBadge agent={msg.agentName} />
+
+                          <div className="pl-8 space-y-2">
+                            {msg.toolSteps && msg.toolSteps.length > 0 && (
+                              <StepAccordion steps={msg.toolSteps} />
+                            )}
+
+                            {markdownBody ? (
+                              <div className="rounded-xl border border-zinc-800 bg-[#1f1f23] px-3.5 py-2.5">
+                                <MarkdownContent content={markdownBody} />
+                              </div>
+                            ) : (
+                              !msg.planPayload &&
+                              isStreaming && (
+                                <div className="flex items-center gap-2 text-xs text-zinc-400 py-1">
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-400" />
+                                  正在思考与生成...
+                                </div>
+                              )
+                            )}
+
+                            {msg.planPayload && (
+                              <PlanCard
+                                plan={msg.planPayload}
+                                disabled={isStreaming}
+                                onApprove={() => {
+                                  setWorkflowMode('build');
+                                  void sendPrompt('确认方案，开始构建应用。', {
+                                    action: 'plan_approve',
+                                    workflowModeOverride: 'build',
+                                  });
+                                }}
+                                onRevise={(feedback) =>
+                                  void sendPrompt(feedback, {
+                                    action: 'plan_revise',
+                                    workflowModeOverride: 'plan',
+                                  })
+                                }
+                              />
+                            )}
+
+                            {msg.relatedVersion !== null &&
+                              msg.relatedVersion !== undefined && (
+                                <div className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs text-emerald-300">
+                                  <Layers className="w-3.5 h-3.5" />
+                                  <span>
+                                    Version {msg.relatedVersion} 已保存至云端快照
+                                  </span>
+                                </div>
+                              )}
+                          </div>
+                        </div>
+                      );
+                    })()
                   )
                 )
               )}
@@ -598,22 +878,105 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
               <div ref={messagesEndRef} />
             </div>
 
+            {capturedIssue && (
+              <IssueReportBar
+                issue={capturedIssue}
+                disabled={isStreaming}
+                onDismiss={() => setCapturedIssue(null)}
+                onResolve={() => {
+                  const issueCopy = capturedIssue;
+                  setCapturedIssue(null);
+                  void sendPrompt(
+                    `请修复以下预览报错：${issueCopy.message}`,
+                    {
+                      action: 'resolve_error',
+                      workflowModeOverride: 'build',
+                      errorContext: issueCopy,
+                    }
+                  );
+                }}
+              />
+            )}
+
             {/* Bottom Composer */}
             <div className="p-3 border-t border-zinc-800 bg-[#141417]">
               <div className="rounded-xl border border-zinc-800 bg-[#1f1f23] p-2.5 focus-within:border-blue-500/60 transition-colors">
-                <textarea
+                <MentionTextarea
+                  textareaRef={composerRef}
                   value={input}
-                  onChange={(e) => setInput(e.target.value)}
-                  onKeyDown={handleKeyDown}
+                  onChange={setInput}
+                  onSubmit={handleSubmitInput}
+                  popupPlacement="top"
                   rows={2}
                   disabled={isStreaming}
-                  placeholder="继续对话修改界面或新增功能..."
+                  placeholder="继续对话修改、输入 @ 呼出团队角色，或切换 Plan 模式..."
                   className="w-full resize-none bg-transparent text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none disabled:opacity-60"
                 />
-                <div className="mt-2 flex items-center justify-between">
-                  <span className="text-[11px] text-zinc-500">
-                    Enter 发送 · Shift+Enter 换行
-                  </span>
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[11px]">
+                    <button
+                      type="button"
+                      disabled={isStreaming}
+                      onClick={handleMentionTrigger}
+                      title="点名 @ 团队成员"
+                      className="inline-flex items-center gap-0.5 rounded-md border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-40 px-1.5 py-0.5 text-zinc-300 transition-colors"
+                    >
+                      <AtSign className="w-3 h-3 text-blue-400" />
+                    </button>
+                    <div className="inline-flex rounded-md border border-zinc-800 bg-zinc-900 p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setWorkflowMode('build')}
+                        className={`px-2 py-0.5 rounded ${
+                          workflowMode === 'build'
+                            ? 'bg-zinc-700 text-white'
+                            : 'text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        Build
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setWorkflowMode('plan')}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded ${
+                          workflowMode === 'plan'
+                            ? 'bg-amber-600/30 text-amber-200'
+                            : 'text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        <FileCheck2 className="w-3 h-3" />
+                        Plan
+                      </button>
+                    </div>
+
+                    <div className="inline-flex rounded-md border border-zinc-800 bg-zinc-900 p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setAgentMode('team')}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded ${
+                          agentMode === 'team'
+                            ? 'bg-blue-600/25 text-blue-200'
+                            : 'text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        <Users className="w-3 h-3" />
+                        Team
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAgentMode('engineer')}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded ${
+                          agentMode === 'engineer'
+                            ? 'bg-zinc-700 text-white'
+                            : 'text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        <Code2 className="w-3 h-3" />
+                        Engineer
+                      </button>
+                    </div>
+                  </div>
+
                   {isStreaming ? (
                     <button
                       type="button"
@@ -643,63 +1006,210 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
             </div>
           </section>
 
-          {/* Right Preview Pane */}
+          {/* Right Inspector & Preview Pane */}
           <section className="flex-1 bg-[#111114] flex flex-col min-w-0">
-            <div className="h-9 shrink-0 border-b border-zinc-800/80 bg-[#18181b] px-3 flex items-center justify-between text-xs text-zinc-400">
-              <div className="flex items-center gap-2 truncate">
-                <TerminalSquare className="w-3.5 h-3.5 text-blue-400 shrink-0" />
-                <span className="font-medium text-zinc-200">Preview</span>
-                <span className="text-zinc-600">|</span>
-                <span className="truncate font-mono text-[11px] text-zinc-500">
-                  {previewUrl ?? '等待沙箱就绪...'}
-                </span>
-              </div>
-              {sandboxState === 'error' && (
-                <button
-                  type="button"
-                  onClick={() => void wakeSandbox()}
-                  className="text-xs text-blue-400 hover:text-blue-300"
-                >
-                  重新唤醒沙箱
-                </button>
-              )}
-            </div>
+            {activeTab === 'preview' && (
+              <>
+                <div className="h-9 shrink-0 border-b border-zinc-800/80 bg-[#18181b] px-3 flex items-center justify-between gap-2 text-xs text-zinc-400">
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                    <div className="flex items-center rounded-md border border-zinc-800 bg-[#1f1f23] p-0.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setViewport('desktop')}
+                        title="桌面视图"
+                        className={`p-1 rounded ${
+                          viewport === 'desktop'
+                            ? 'bg-zinc-700 text-white'
+                            : 'text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        <Monitor className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setViewport('tablet')}
+                        title="平板视图 (768px)"
+                        className={`p-1 rounded ${
+                          viewport === 'tablet'
+                            ? 'bg-zinc-700 text-white'
+                            : 'text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        <Tablet className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setViewport('mobile')}
+                        title="手机视图 (390px)"
+                        className={`p-1 rounded ${
+                          viewport === 'mobile'
+                            ? 'bg-zinc-700 text-white'
+                            : 'text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        <Smartphone className="w-3 h-3" />
+                      </button>
+                    </div>
 
-            <div className="flex-1 flex items-center justify-center p-3 overflow-auto">
-              {previewUrl ? (
-                <div
-                  className={
-                    viewport === 'mobile'
-                      ? 'w-[390px] h-[844px] max-h-full rounded-[28px] border-4 border-zinc-800 overflow-hidden shadow-2xl bg-zinc-950'
-                      : 'w-full h-full rounded-xl border border-zinc-800 overflow-hidden shadow-2xl bg-zinc-950'
-                  }
-                >
-                  <iframe
-                    key={iframeKey}
-                    src={previewUrl}
-                    title="Atoms App Preview"
-                    className="w-full h-full border-0 bg-zinc-950"
-                  />
-                </div>
-              ) : (
-                <div className="text-center space-y-3 max-w-sm">
-                  <Loader2 className="w-7 h-7 animate-spin text-blue-500 mx-auto" />
-                  <div className="text-sm font-medium text-zinc-200">
-                    {sandboxState === 'waking'
-                      ? '正在拉起 Vercel Sandbox 并恢复代码快照...'
-                      : isStreaming
-                        ? 'Alex 正在编写应用，完成后将立即渲染预览...'
-                        : '沙箱尚未启动'}
+                    <input
+                      type="text"
+                      value={routePath}
+                      onChange={(e) => setRoutePath(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          postToPreview('ATOMS_NAVIGATE', { path: routePath });
+                        }
+                      }}
+                      className="flex-1 max-w-xs rounded border border-zinc-800 bg-zinc-900 px-2 py-0.5 font-mono text-[11px] text-zinc-300 focus:outline-none focus:border-blue-500"
+                    />
                   </div>
-                  <p className="text-xs text-zinc-500">
-                    应用将在隔离的 Node 22 MicroVM 中运行真实 Vite 服务
-                  </p>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {sandboxState === 'error' && (
+                      <button
+                        type="button"
+                        onClick={() => void wakeSandbox()}
+                        className="text-xs text-blue-400 hover:text-blue-300 mr-1"
+                      >
+                        重新唤醒沙箱
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        postToPreview('ATOMS_RELOAD');
+                        setIframeKey((k) => k + 1);
+                      }}
+                      disabled={!previewUrl}
+                      title="刷新预览"
+                      className="p-1 rounded border border-zinc-800 bg-[#1f1f23] text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"
+                    >
+                      <RotateCw className="w-3 h-3" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setConsoleOpen((v) => !v)}
+                      className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] ${
+                        consoleOpen
+                          ? 'border-blue-500/40 bg-blue-500/15 text-blue-200'
+                          : 'border-zinc-800 bg-[#1f1f23] text-zinc-300 hover:bg-zinc-800'
+                      }`}
+                    >
+                      <TerminalSquare className="w-3 h-3" />
+                      Console
+                      {consoleErrorCount > 0 && (
+                        <span className="px-1 rounded-full bg-red-600 text-white text-[9px]">
+                          {consoleErrorCount}
+                        </span>
+                      )}
+                    </button>
+
+                    {previewUrl && (
+                      <a
+                        href={previewUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title="在新标签页打开沙箱预览"
+                        className="p-1 rounded border border-zinc-800 bg-[#1f1f23] text-zinc-300 hover:bg-zinc-800"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                  </div>
                 </div>
-              )}
-            </div>
+
+                <div className="flex-1 flex items-center justify-center p-3 overflow-auto min-h-0">
+                  {previewUrl ? (
+                    <div
+                      className={
+                        viewport === 'mobile'
+                          ? 'w-[390px] h-[844px] max-h-full rounded-[28px] border-4 border-zinc-800 overflow-hidden shadow-2xl bg-zinc-950'
+                          : viewport === 'tablet'
+                            ? 'w-[768px] max-w-full h-full rounded-xl border border-zinc-800 overflow-hidden shadow-2xl bg-zinc-950'
+                            : 'w-full h-full rounded-xl border border-zinc-800 overflow-hidden shadow-2xl bg-zinc-950'
+                      }
+                    >
+                      <iframe
+                        ref={iframeRef}
+                        key={iframeKey}
+                        src={previewUrl}
+                        title="Atoms App Preview"
+                        sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"
+                        className="w-full h-full border-0 bg-zinc-950"
+                      />
+                    </div>
+                  ) : (
+                    <div className="text-center space-y-3 max-w-sm">
+                      <Loader2 className="w-7 h-7 animate-spin text-blue-500 mx-auto" />
+                      <div className="text-sm font-medium text-zinc-200">
+                        {sandboxState === 'waking'
+                          ? '正在拉起 Vercel Sandbox 并恢复代码快照...'
+                          : isStreaming
+                            ? '智能体团队正在构建应用，完成后将立即渲染预览...'
+                            : '沙箱尚未启动'}
+                      </div>
+                      <p className="text-xs text-zinc-500">
+                        应用将在隔离的 Node 22 MicroVM 中运行真实 Vite 服务
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                {consoleOpen && (
+                  <ConsoleDrawer
+                    entries={consoleEntries}
+                    onClear={() => setConsoleEntries([])}
+                    onClose={() => setConsoleOpen(false)}
+                  />
+                )}
+              </>
+            )}
+
+            {activeTab === 'code' && (
+              <CodePanel
+                projectId={projectId}
+                files={files}
+                changedFiles={changedFiles}
+                onSaved={(res) => {
+                  setFiles(res.files);
+                  setChangedFiles(res.changedFiles);
+                  setProject((prev) =>
+                    prev ? { ...prev, currentVersion: res.versionNumber } : prev
+                  );
+                  setSidebarRefresh((n) => n + 1);
+                  setIframeKey((k) => k + 1);
+                }}
+              />
+            )}
+
+            {activeTab === 'database' && <DatabasePanel projectId={projectId} />}
+
+            {activeTab === 'terminal' && (
+              <TerminalPanel
+                projectId={projectId}
+                liveChunks={terminalChunks}
+                active={activeTab === 'terminal'}
+              />
+            )}
           </section>
         </div>
       </div>
+
+      {publishModalOpen && project && (
+        <PublishModal
+          projectId={projectId}
+          isPublished={project.isPublished}
+          publishedUrl={project.publishedUrl}
+          publishedVersion={project.publishedVersion}
+          currentVersion={project.currentVersion}
+          onClose={() => setPublishModalOpen(false)}
+          onUpdated={(patch) =>
+            setProject((prev) => (prev ? { ...prev, ...patch } : prev))
+          }
+        />
+      )}
     </div>
   );
 }

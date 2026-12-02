@@ -1,20 +1,21 @@
 # Pages, Components & UI State Flows
 
-## Implemented M1 Pages & Components
+## Implemented Pages & Components (M1 + M2)
 
 - **Home (`src/app/page.tsx` -> `src/components/home/HomeClient.tsx`)**:
-  - Renders `Sidebar` + centered Composer (`Enter` submits, `Shift+Enter` newlines) + starter prompt chips (`STARTER_CHIPS`).
-  - Submits `POST /api/projects` (currently `{ title, workflowMode: 'build', agentMode: 'engineer' }`), stores `finalPrompt` in `sessionStorage` (`atoms_pending_prompt_${projectId}`), and navigates to `/project/${projectId}`.
+  - Renders `Sidebar` + centered Composer (`MentionTextarea` with `@` role autocomplete popover & `@角色` button, `Build/Plan` + `Team/Engineer` toggles, `Enter` submit, `Shift+Enter` newline) + 5 starter template cards (`STARTER_TEMPLATES` in `src/lib/templates/starter-templates.ts`).
+  - Submits `POST /api/projects`, persists `{ prompt, workflowMode, agentMode }` JSON in `sessionStorage` (`atoms_pending_prompt_${projectId}`), and navigates to `/project/${projectId}`.
 - **Sidebar (`src/components/sidebar/Sidebar.tsx`)**:
-  - Fetches `/api/projects` (`cache: 'no-store'`), reloads on `refreshTrigger` or `pathname` changes.
-  - Displays relative timestamp, `v{currentVersion}` badge, and 2-click inline delete confirmation (`DELETE /api/projects/${id}`).
+  - Fetches `/api/projects` (`cache: 'no-store'`), reloads on `refreshTrigger` or `pathname` changes, shows `v{currentVersion}`, relative time, and 2-click delete confirmation.
+- **Public Published Viewer (`src/app/p/[id]/page.tsx`)**:
+  - Server component checking `isPublished && publishedUrl` in Postgres and rendering `/api/published/${project.id}` (Blob CDN assets via `<base href>`) inside a full-screen opaque-origin sandboxed `<iframe>` (`allow-scripts allow-forms allow-popups allow-modals allow-downloads`) with `?bare=1` standalone support and zero Sandbox wake calls.
 - **Project Workspace (`src/app/project/[id]/page.tsx` -> `src/components/workspace/WorkspaceClient.tsx`)**:
-  - **Initial Load (`useEffect`)**: Fetches `/api/projects/${projectId}`. If `sessionStorage` holds `atoms_pending_prompt_${projectId}`, clears it and immediately invokes `sendPrompt(pendingPrompt)`; otherwise if `currentVersion > 0` or `messages.length > 0`, calls `wakeSandbox()` (`POST /api/projects/${projectId}/sandbox/wake`).
-  - **SSE Stream Consumption**: Parses `data: ...` lines into `agent-start`, `text-delta`, `tool-step`, `sandbox-ready`, `version-created`, `stopped`, `error`; updates `StepAccordion` (`Processed N steps`) live; increments `iframeKey` on `version-created` to reload preview; handles `AbortController` via `Stop` button (`handleStop`) and syncs partial saved versions via `/api/projects/${projectId}`.
-  - **Right Preview Pane**: Toolbar with sidebar collapse toggle, `desktop` / `mobile` (`390px × 844px`) viewport toggle, iframe refresh (`iframeKey++`), external open link, and live sandbox URL `<iframe>`.
+  - **Initial Load**: Fetches `/api/projects/${projectId}` (hydrating `project`, `messages`, `files`, `changedFiles`). Consumes `atoms_pending_prompt_${projectId}` JSON/string if present; otherwise wakes Sandbox if `currentVersion > 0` or messages exist.
+  - **Chat & Multi-Agent Controls**: Renders `AgentBadge` (`mike`/`emma`/`bob`/`alex`), GFM Markdown bubbles via `MarkdownContent` + `prepareChatMarkdown` (`react-markdown` + `remark-gfm`, tables, code blocks with copy, strips redundant fenced JSON above `PlanCard`), `PlanCard` (`plan_approve` / `plan_revise`), `StepAccordion` (`Processed N steps`), `Version N` badge, `IssueReportBar` (`resolve_error`), `MentionTextarea` (`@Mike`/`@Emma`/`@Bob`/`@Alex` autocomplete popup + `@` trigger button), and `Build/Plan` + `Team/Engineer` switches + `Stop` abort.
+  - **Top Toolbar & Tabs**: Switches right pane between `Preview`, `Code` (`CodePanel` with collapsible hierarchical folder tree via `file-tree-utils.ts`, Monaco `vs-dark` with TSX/JSX + Tailwind CSS diagnostics & project `extraLibs` via `monaco-config.ts`, + `PUT /api/projects/[id]/files`), `Database` (`DatabasePanel` via `/api/projects/[id]/records`), and `Terminal` (`TerminalPanel` streaming SSE chunks + polling `/api/projects/[id]/sandbox/logs`). Includes client-side `Export ZIP` (`jszip`) and `PublishModal` (`/api/projects/[id]/publish`).
+  - **Preview Sub-Toolbar**: Desktop / Tablet (`768px`) / Mobile (`390×844`) viewports, synchronized route bar (`ATOMS_ROUTE_CHANGE` / `ATOMS_NAVIGATE`), Refresh (`ATOMS_RELOAD` + `iframeKey++`), `ConsoleDrawer` toggle with error badge, and external preview link.
 
-## Planned M2 / M3 UI Additions (Not Yet Implemented)
+## Planned M3 UI Additions
 
-- **Composer Controls**: `Build / Plan` toggle (`PlanCard` with Revise & Approve buttons), `Team / Engineer` toggle, `@role` quick-mention, `Stop` / `Revert`.
-- **Right Pane Tabs**: `Preview` (add Tablet `768px` viewport, synced route bar, `Console` drawer), `Code` (`react-resizable-panels` + Monaco editor), `Database` viewer, `Terminal` logs drawer, `Design` (Visual Select-to-Edit + Semantic Theme Switcher in M3), `Versions` timeline drawer (M3).
-- **Top Actions & Standalone Pages**: `Export ZIP`, `Publish` modal + Option B `/p/[id]` viewer (`sandboxed <iframe>` loading Vercel Blob CDN `publishedUrl`), `Issue Report -> Resolve` toast bar, and `/discover` gallery with `Remix`.
+- `Design` tab (Visual Select-to-Edit + Semantic Theme Switcher).
+- `Versions` timeline drawer (`Restore` / `Revert`) and `/discover` gallery with `Remix`.

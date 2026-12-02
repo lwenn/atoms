@@ -34,6 +34,7 @@ export const serverEnvSchema = z.object({
   CLIENT_COOKIE_SECRET: z
     .string()
     .min(16, 'CLIENT_COOKIE_SECRET must be at least 16 characters'),
+  BLOB_READ_WRITE_TOKEN: z.string().optional().default(''),
 });
 
 export type ServerEnv = z.infer<typeof serverEnvSchema>;
@@ -54,6 +55,7 @@ export const partialEnvSchema = z.object({
 
   APP_TOKEN_SECRET: z.string().optional().default(''),
   CLIENT_COOKIE_SECRET: z.string().optional().default(''),
+  BLOB_READ_WRITE_TOKEN: z.string().optional().default(''),
 });
 
 export type PartialEnv = z.infer<typeof partialEnvSchema>;

@@ -33,11 +33,12 @@ export async function POST(
     if (!project) {
       return NextResponse.json({ error: 'Project not found' }, { status: 404 });
     }
-    if (project.clientId !== clientId && !project.isPublished) {
+    if (project.clientId !== clientId) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
     }
 
-    const { sandboxId, previewUrl } = await ensureProjectSandbox(id);
+    const appOrigin = new URL(req.url).origin;
+    const { sandboxId, previewUrl } = await ensureProjectSandbox(id, { appOrigin });
     return NextResponse.json({
       sandboxId,
       previewUrl,

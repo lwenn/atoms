@@ -59,4 +59,33 @@ describe('atomsDB offline localStorage fallback', () => {
     expect(removed).toEqual({ deleted: true, id: created.id });
     expect(await todos.list()).toEqual([]);
   });
+
+  it('namespaces localStorage keys by projectId to isolate apps sharing an origin', async () => {
+    const storage = createMockStorage();
+    const appA = createAtomsDB({
+      baasUrl: '',
+      projectToken: '',
+      projectId: 'proj_a',
+      storage,
+    });
+    const appB = createAtomsDB({
+      baasUrl: '',
+      projectToken: '',
+      projectId: 'proj_b',
+      storage,
+    });
+
+    await appA.collection<{ name: string }>('items').create({ name: 'From A' });
+    await appB.collection<{ name: string }>('items').create({ name: 'From B' });
+
+    const listA = await appA.collection<{ name: string }>('items').list();
+    const listB = await appB.collection<{ name: string }>('items').list();
+
+    expect(listA).toHaveLength(1);
+    expect(listA[0].name).toBe('From A');
+    expect(listB).toHaveLength(1);
+    expect(listB[0].name).toBe('From B');
+    expect(storage.getItem('atoms_local_proj_a_items')).toBeTruthy();
+    expect(storage.getItem('atoms_local_proj_b_items')).toBeTruthy();
+  });
 });

@@ -19,8 +19,9 @@ The Control Plane owns workspace identity, Neon Postgres persistence, REST/SSE e
   - `src/middleware.ts` + `src/lib/security/client-cookie.ts` (Edge-safe Web Crypto HMAC `atoms_client_id` cookie + `x-atoms-client-id` header).
   - `src/lib/security/session.ts` (`getRequestClientId`, `UnauthorizedError`).
   - `src/lib/security/tokens.ts` (Node `crypto` HMAC `signProjectToken` / `verifyProjectToken` & `signClientCookie` / `verifyClientCookie`).
-- **APIs & Contracts**: `src/types/chat.ts` + `src/app/api/*` (`/api/projects*`, `/api/chat`; plus planned M2/M3 routes for BaaS, publish, logs, files, versions, remix, discover).
-- **Agents**: `src/lib/agents/model.ts` (`getAgentModel`) and `src/lib/agents/engineer.ts` (`runEngineerTurn` for `Alex`).
+  - `src/lib/security/rate-limit.ts` (`checkRateLimit` sliding-window IP limiter, `getClientIp`) and `src/lib/security/baas-auth.ts` (`BAAS_CORS_HEADERS`, `verifyBaasRequest`, `enforceBaasWriteGuards`, `flattenAppRecord`).
+- **APIs & Contracts**: `src/types/chat.ts` + `src/app/api/*` (`/api/projects*` incl. `files`, `records`, `publish`, `sandbox/wake`, `sandbox/logs`; `/api/chat`; `/api/baas/[projectId]/[collection]` + `[recordId]`; plus planned M3 `versions`, `discover`, `remix`).
+- **Agents**: `src/lib/agents/model.ts` (`getAgentModel`), `src/lib/agents/mentions.ts` (`parseMentionTarget`, `parsePlanPayloadFromText`), `src/lib/agents/roles.ts` (`runMikePlanTurn`, `runRoleStreamTurn` for `mike`/`emma`/`bob`), and `src/lib/agents/engineer.ts` (`runEngineerTurn` for `Alex`).
 
 ## L3 Deep-Dive References
 

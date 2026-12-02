@@ -14,12 +14,13 @@ The Workspace UI implements the dark-mode split-pane Atoms experience (`#18181b`
 
 ## Core Files
 
-- **Pages (`src/app/`)**: `layout.tsx`, `globals.css`, `page.tsx` (Home), `project/[id]/page.tsx` (Workspace); *(planned: `p/[id]/page.tsx` for Option B published apps, `discover/page.tsx`)*.
+- **Pages (`src/app/`)**: `layout.tsx`, `globals.css`, `page.tsx` (Home), `project/[id]/page.tsx` (Workspace), `p/[id]/page.tsx` (Option B static-published public viewer); *(planned M3: `discover/page.tsx`)*.
 - **Components (`src/components/`)**:
   - `src/components/sidebar/Sidebar.tsx`
-  - `src/components/home/HomeClient.tsx`
-  - `src/components/workspace/WorkspaceClient.tsx`
-- **Unit Tests (`tests/`)**: 6 test files (13 tests) covering security, env schema, snapshot filtering, write guard, and `atomsDB` fallback.
+  - `src/components/home/HomeClient.tsx` (`Build/Plan`, `Team/Engineer`, `STARTER_TEMPLATES` from `src/lib/templates/starter-templates.ts`)
+  - `src/components/chat/`: `AgentBadge.tsx`, `PlanCard.tsx`, `IssueReportBar.tsx`, `MentionTextarea.tsx`, `mention-utils.ts`, `MarkdownContent.tsx`, `markdown-utils.ts`
+  - `src/components/workspace/`: `WorkspaceClient.tsx`, `CodePanel.tsx` (`file-tree-utils.ts`, `monaco-config.ts`), `DatabasePanel.tsx`, `TerminalPanel.tsx`, `ConsoleDrawer.tsx`, `PublishModal.tsx`
+- **Unit Tests (`tests/`)**: 12 test files (29 tests) covering markdown utils, file tree utils, mention autocomplete, rate-limit, blob helpers, role mentions/plan parsing, security, env schema, snapshot filtering, write guard, and `atomsDB` fallback/namespacing.
 
 ## L3 Deep-Dive References
 

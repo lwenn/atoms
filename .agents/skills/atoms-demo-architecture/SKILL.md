@@ -23,7 +23,7 @@ description: >-
 | :--- | :--- | :--- |
 | **M0** | Scaffold, Neon Drizzle push, `template-files`, `scripts/smoke-test.ts` (DB + LLM + Sandbox 200) | **Done** |
 | **M1** | Cookie session, `SandboxManager`, `Alex` engineer loop, `/api/chat` SSE, `/api/projects*`, Home + Workspace UI, E2E live check (`deepseek`) | **Done** |
-| **M2** | 4-role SOP (`Mike`/`Emma`/`Bob`/`Alex`), Plan mode, Cloud BaaS `/api/baas/*` + `Database` tab, `Code`/`Terminal`/`Console`, `Resolve`, Export ZIP, Option B `Publish` (`vite build` + Vercel Blob `/p/[id]`) + iframe `sandbox` hardening | **Planned** |
+| **M2** | 4-role SOP (`Mike`/`Emma`/`Bob`/`Alex`), Plan mode, Cloud BaaS `/api/baas/*` + `Database` tab, `Code`/`Terminal`/`Console`, `Resolve`, Export ZIP, Option B `Publish` (`vite build` + Vercel Blob `/p/[id]`) + iframe `sandbox` hardening | **Done** *(unit/build, live BaaS/Records/Files, & live Option B Vercel Blob `/p/[id]` publish verified)* |
 | **M3** | `Design` visual select-to-edit & theme switcher, `Versions` drawer + `Restore`/`Revert`, `/discover` + `Remix`, Vercel prod deploy | **Planned** |
 
 ## L2 Child Skills (Load Based on Area)

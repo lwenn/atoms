@@ -184,6 +184,7 @@ export interface AtomsDBClient {
 export interface CreateAtomsDBConfig {
   baasUrl?: string;
   projectToken?: string;
+  projectId?: string;
   storage?: Storage;
 }
 
@@ -246,6 +247,15 @@ export function createAtomsDB(config?: CreateAtomsDBConfig): AtomsDBClient {
 
   const baasUrl = envUrl.trim().replace(/\\/+$/, '');
   const projectToken = envToken.trim();
+  const envProjectId =
+    config?.projectId ??
+    (typeof import.meta !== 'undefined' &&
+    (import.meta as { env?: Record<string, string | undefined> }).env
+      ? (import.meta as { env?: Record<string, string | undefined> }).env!
+          .VITE_ATOMS_PROJECT_ID
+      : undefined) ??
+    '';
+  const scopedProjectId = envProjectId.trim();
   const isCloud = Boolean(baasUrl && projectToken);
   const storage = config?.storage ?? getDefaultStorage() ?? createMemoryStorage();
 
@@ -254,8 +264,11 @@ export function createAtomsDB(config?: CreateAtomsDBConfig): AtomsDBClient {
     collection<T extends Record<string, unknown> = Record<string, unknown>>(
       name: string
     ): AtomsCollectionClient<T> {
-      const safeCollection = encodeURIComponent(name.trim());
-      const storageKey = \`atoms_local_\${name.trim()}\`;
+      const trimmedName = name.trim();
+      const safeCollection = encodeURIComponent(trimmedName);
+      const storageKey = scopedProjectId
+        ? \`atoms_local_\${scopedProjectId}_\${trimmedName}\`
+        : \`atoms_local_\${trimmedName}\`;
 
       if (!isCloud) {
         const readAll = (): Array<AtomsFlatRecord<T>> => {

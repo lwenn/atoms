@@ -55,6 +55,9 @@ export const projects = pgTable(
     sandboxUpdatedAt: timestamp('sandbox_updated_at', { withTimezone: true }),
     currentVersion: integer('current_version').default(0).notNull(),
     isPublished: boolean('is_published').default(false).notNull(),
+    publishedUrl: text('published_url'),
+    publishedVersion: integer('published_version'),
+    publishedAt: timestamp('published_at', { withTimezone: true }),
     remixedFromId: uuid('remixed_from_id').references(
       (): AnyPgColumn => projects.id,
       { onDelete: 'set null' }

@@ -8,15 +8,20 @@
   - Otherwise returns `{}` so `@vercel/sandbox` auto-uses `VERCEL_OIDC_TOKEN` (injected automatically on Vercel prod; pulled locally to `.env.local` with 12h TTL).
 - Default timeout: `VERCEL_SANDBOX_TIMEOUT_MS` (`900_000ms` = 15 min; Hobby plan cap: 45 min, 10 concurrent sandboxes, 5 CPU-hrs/mo, 420 GB-hrs/mo, 5,000 creations/mo, 15 GB snapshots).
 
-## `ensureProjectSandbox(projectId)` Concurrency & Hydration Flow
+## `ensureProjectSandbox(projectId, { appOrigin? })` & Env Injection
 
-1. **Fast Path**: If `activeSandboxId` & `sandboxStatus === 'ready'`, calls `Sandbox.get(...)`. If `running`, ensures Vite is up (`ensureViteRunning`) and updates `previewUrl` if changed.
+1. **Fast Path**: If `activeSandboxId` & `sandboxStatus === 'ready'`, calls `Sandbox.get(...)`. If `running`, re-injects `.env.local` if `appOrigin` is supplied, ensures Vite is up (`ensureViteRunning`), and updates `previewUrl` if changed.
 2. **Postgres Atomic Wake Lock**: Updates `sandboxStatus = 'waking'` only when `sandboxStatus !== 'waking'` or `sandboxUpdatedAt < now - 90_000`.
    - Contenders that lose the lock poll DB every `1500ms` up to `75_000ms` until `sandboxStatus === 'ready'`, preventing duplicate sandbox storms.
-3. **Create & Hydrate**:
+3. **Create, Hydrate & Inject BaaS Env**:
    - Uses `Sandbox.create({ source: { type: 'snapshot', snapshotId }, ... })` if `VERCEL_SANDBOX_SNAPSHOT_ID` is set; otherwise creates fresh `node22` sandbox (where `ensureViteRunning` installs `node_modules`).
    - Calls `hydrateSandboxFiles(sandbox, latestSnapshot?.files ?? {})`: overlays snapshot onto `BASE_TEMPLATE_FILES`, restores protected `public/atoms-inspector.js` & `src/lib/atomsDB.ts`, enforces Vite/HTML rules, and writes batch via `sandbox.writeFiles(...)`.
+   - Calls `injectSandboxEnv(sandbox, projectId, appOrigin)` writing `.env.local` with `VITE_ATOMS_PROJECT_ID` and (when `appOrigin` present) `VITE_ATOMS_BAAS_URL` + `VITE_ATOMS_PROJECT_TOKEN`.
    - Starts `npm run dev > /tmp/atoms-terminal.log 2>&1` (`detached: true`) and polls `sandbox.domain(5173)` up to `45_000ms` for HTTP `200` (failing fast on Vite `Blocked request` host check).
+
+## Terminal Log Streaming (`readSandboxTerminalLogs`)
+
+- `readSandboxTerminalLogs(sandboxId, cursor = 0)` reads `/tmp/atoms-terminal.log` from byte offset `cursor` via Node `fs.readSync` inside the sandbox and returns `{ content, nextCursor, running }`.
 
 ## Snapshot Collection & Filtering (`file-filter.ts`, `manager.ts`)
 

@@ -9,6 +9,7 @@ import { getServerEnv } from '@/lib/env.server';
 import { filterSnapshotFiles } from '@/lib/sandbox/file-filter';
 import { BASE_TEMPLATE_FILES } from '@/lib/sandbox/template-files';
 import { enforceIndexHtml, enforceViteConfig } from '@/lib/sandbox/write-guard';
+import { signProjectToken } from '@/lib/security/tokens';
 import type { ChangedFile } from '@/types/chat';
 
 function readLinkedProjectIds(): { projectId?: string; teamId?: string } {
@@ -142,7 +143,31 @@ export async function hydrateSandboxFiles(
   await sandbox.writeFiles(writes);
 }
 
-export async function ensureProjectSandbox(projectId: string): Promise<{
+export async function injectSandboxEnv(
+  sandbox: Sandbox,
+  projectId: string,
+  appOrigin?: string
+): Promise<void> {
+  const lines = [`VITE_ATOMS_PROJECT_ID=${projectId}`];
+  const cleanOrigin = appOrigin?.trim().replace(/\/+$/, '');
+  if (cleanOrigin) {
+    const { APP_TOKEN_SECRET } = getServerEnv();
+    const projectToken = signProjectToken(projectId, APP_TOKEN_SECRET);
+    lines.push(`VITE_ATOMS_BAAS_URL=${cleanOrigin}/api/baas/${projectId}`);
+    lines.push(`VITE_ATOMS_PROJECT_TOKEN=${projectToken}`);
+  }
+  await sandbox.writeFiles([
+    {
+      path: '.env.local',
+      content: `${lines.join('\n')}\n`,
+    },
+  ]);
+}
+
+export async function ensureProjectSandbox(
+  projectId: string,
+  options?: { appOrigin?: string }
+): Promise<{
   sandbox: Sandbox;
   sandboxId: string;
   previewUrl: string;
@@ -150,6 +175,7 @@ export async function ensureProjectSandbox(projectId: string): Promise<{
   const db = getDb();
   const env = getServerEnv();
   const authOpts = resolveSandboxAuth();
+  const appOrigin = options?.appOrigin;
 
   const [project] = await db
     .select()
@@ -169,6 +195,9 @@ export async function ensureProjectSandbox(projectId: string): Promise<{
         ...authOpts,
       });
       if (existing.status === 'running') {
+        if (appOrigin) {
+          await injectSandboxEnv(existing, projectId, appOrigin);
+        }
         const previewUrl = await ensureViteRunning(existing);
         if (previewUrl !== project.previewUrl) {
           await db
@@ -259,6 +288,7 @@ export async function ensureProjectSandbox(projectId: string): Promise<{
         });
 
     await hydrateSandboxFiles(sandbox, latestSnapshot?.files ?? {});
+    await injectSandboxEnv(sandbox, projectId, appOrigin);
     const previewUrl = await ensureViteRunning(sandbox);
 
     await db
@@ -367,5 +397,45 @@ export async function stopSandboxBestEffort(
     await sbx.stop();
   } catch {
     // Sandbox may already be stopped or expired
+  }
+}
+
+export async function readSandboxTerminalLogs(
+  sandboxId: string,
+  cursor = 0
+): Promise<{ content: string; nextCursor: number; running: boolean }> {
+  const authOpts = resolveSandboxAuth();
+  try {
+    const sandbox = await Sandbox.get({ sandboxId, ...authOpts });
+    if (sandbox.status !== 'running') {
+      return { content: '', nextCursor: cursor, running: false };
+    }
+    const safeCursor = Math.max(0, Math.floor(cursor));
+    const script = [
+      "const fs = require('fs');",
+      "const p = '/tmp/atoms-terminal.log';",
+      "if (!fs.existsSync(p)) { process.stdout.write(JSON.stringify({ content: '', nextCursor: 0 })); process.exit(0); }",
+      'const stat = fs.statSync(p);',
+      `const start = ${safeCursor} > stat.size ? 0 : ${safeCursor};`,
+      'const len = Math.max(0, stat.size - start);',
+      'const buf = Buffer.alloc(len);',
+      'if (len > 0) { const fd = fs.openSync(p, "r"); fs.readSync(fd, buf, 0, len, start); fs.closeSync(fd); }',
+      "process.stdout.write(JSON.stringify({ content: buf.toString('utf8'), nextCursor: stat.size }));",
+    ].join(' ');
+    const res = await sandbox.runCommand('node', ['-e', script]);
+    if (res.exitCode !== 0) {
+      return { content: '', nextCursor: cursor, running: true };
+    }
+    const parsed = JSON.parse(await res.stdout()) as {
+      content?: string;
+      nextCursor?: number;
+    };
+    return {
+      content: parsed.content ?? '',
+      nextCursor: parsed.nextCursor ?? safeCursor,
+      running: true,
+    };
+  } catch {
+    return { content: '', nextCursor: cursor, running: false };
   }
 }

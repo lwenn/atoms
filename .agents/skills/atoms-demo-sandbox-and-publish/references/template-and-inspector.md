@@ -15,8 +15,8 @@ Every starter file under `sandbox-template/template-files/` MUST match its strin
 ## Dual-Mode Client SDK (`src/lib/atomsDB.ts`)
 
 - `createAtomsDB(config?)` returns `{ mode: 'cloud' | 'local', collection(name) }` with async `list()`, `create(data)`, `update(id, patch)`, `remove(id)`.
-- **Cloud mode** (when `VITE_ATOMS_BAAS_URL` and `VITE_ATOMS_PROJECT_TOKEN` exist): sends `X-Atoms-App-Token` to `/api/baas/[projectId]/[collection]`. *(M2 wires env injection on sandbox hydration & production build.)*
-- **Local fallback mode** (`Export ZIP` offline runs or no env vars): uses `window.localStorage` (or in-memory fallback in SSR/tests) under `atoms_local_${collection}` *(Planned M2 hardening: namespace by `projectId` to avoid collisions when multiple exported/local apps share an origin)*.
+- **Cloud mode** (when `VITE_ATOMS_BAAS_URL` and `VITE_ATOMS_PROJECT_TOKEN` exist): sends `X-Atoms-App-Token` to `/api/baas/[projectId]/[collection]`. Env vars are written by `SandboxManager.injectSandboxEnv` (dev) and `publishProjectToBlob` (Option B prod).
+- **Local fallback mode** (`Export ZIP` offline runs or no env vars): uses `window.localStorage` (or in-memory fallback in SSR/tests) namespaced by `projectId` (`VITE_ATOMS_PROJECT_ID`): `atoms_local_${projectId}_${collection}` (or `atoms_local_${collection}` when `projectId` is unset).
 
 ## Cross-Origin Inspector Probe (`public/atoms-inspector.js`)
 
@@ -29,4 +29,4 @@ Runs inside generated Vite app (`<iframe>`) and communicates via `window.parent.
   - `ATOMS_ELEMENT_SELECTED`: extracts tag, textSnippet, className, DOM path, and React 18 Fiber `_debugSource` (`sourceFile`, `sourceLine`).
 - **Implemented in template script (parent -> child listeners)**:
   - `ATOMS_SET_INSPECT_MODE`, `ATOMS_PREVIEW_THEME`, `ATOMS_NAVIGATE`, `ATOMS_RELOAD`.
-- **UI Integration Status**: Ready in template; parent-side listeners in `WorkspaceClient` will be wired in M2 (`Console`, route bar, `Issue Report -> Resolve`) and M3 (`Design` tab).
+- **UI Integration Status**: `ATOMS_CONSOLE_LOG`, `ATOMS_RUNTIME_ERROR`, `ATOMS_ROUTE_CHANGE`, `ATOMS_NAVIGATE`, and `ATOMS_RELOAD` are wired in `WorkspaceClient.tsx` (M2). Visual inspection (`ATOMS_SET_INSPECT_MODE` / `ATOMS_ELEMENT_SELECTED`) and live theming (`ATOMS_PREVIEW_THEME`) remain queued for M3 (`Design` tab).

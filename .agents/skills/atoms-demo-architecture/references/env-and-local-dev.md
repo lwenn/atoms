@@ -43,7 +43,7 @@
 | `VERCEL_SANDBOX_TIMEOUT_MS` | Coerced int `30000..2700000`, default `900000` (15m) | Empty string normalized to `900000` via `emptyToUndefined` |
 | `APP_TOKEN_SECRET` | Required min 16 chars | HMAC-SHA256 secret for per-project `X-Atoms-App-Token` |
 | `CLIENT_COOKIE_SECRET` | Required min 16 chars | HMAC-SHA256 secret for HttpOnly `atoms_client_id` cookie |
-| `BLOB_READ_WRITE_TOKEN` *(Planned M2)* | Optional/Required when publish enabled | Vercel Blob token for Option B static hosting (`@vercel/blob`) |
+| `BLOB_READ_WRITE_TOKEN` | Optional string (required for Option B Publish) | Vercel Blob token (`@vercel/blob`) for Option B static hosting (`/api/projects/[id]/publish` returns `503` if unset) |
 
 ## Security Redlines
 

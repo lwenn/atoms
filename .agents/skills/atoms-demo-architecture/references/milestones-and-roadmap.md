@@ -24,24 +24,20 @@
 - **UI**: `src/app/page.tsx` (`HomeClient`), `src/components/sidebar/Sidebar.tsx`, `src/app/project/[id]/page.tsx` (`WorkspaceClient` with collapsible `Processed N steps`, `Version N` cards, `Stop`, viewport toggle, refresh/open).
 - **Verified**: `npm test` (6 files / 13 tests), `npm run typecheck`, `npm run build`, and live DeepSeek E2E (`POST /api/chat` -> tool calls -> `version-created` -> live `sb-*.vercel.run` HTTP `200`). Pending optional manual test: `/api/projects/[id]/sandbox/wake` and browser UI walkthrough.
 
-## M2: Full P0 + Option B Static Publish — **Planned**
+## M2: Full P0 + Option B Static Publish — **Done**
 
 1. **Multi-Agent 4-Role SOP & Plan Mode**:
-   - Upgrade `src/lib/agents/` with `Mike (Team Leader)`, `Emma (PM)`, `Bob (Architect)`, and `Alex (Engineer)`, incremental per-role message persistence, `Build / Plan` mode (`plan_create`, `plan_revise`, `plan_approve`), `Team / Engineer` toggle, and `@role` targeted routing.
-2. **Cloud BaaS (`atomsDB`) & Isolation Hardening**:
-   - Implement `/api/baas/[projectId]/[collection]` (`GET`, `POST`, `OPTIONS`) and `[recordId]` (`PATCH`, `DELETE`, `OPTIONS`) using per-project HMAC `X-Atoms-App-Token` (`tokens.ts`), CORS preflight, IP rate limit (`<= 30 writes/min`), and per-project limits (20 collections, 1,000 records, 64KB max).
-   - Inject project-scoped `VITE_ATOMS_BAAS_URL` and `VITE_ATOMS_PROJECT_TOKEN` into sandbox `.env.local` on hydration.
-   - Update `atomsDB.ts` local storage keys to isolate by `projectId` and add explicit `sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"` to preview & publish `<iframe>`s.
-   - Add right-pane `Database` tab (`/api/projects/[id]/records`).
-3. **Whitebox Panels & Self-Healing**:
-   - `Code` tab (file tree + diff markers + Monaco editor + `PUT /api/projects/[id]/files`).
-   - `Terminal` tab (`GET /api/projects/[id]/sandbox/logs`) + `Console` drawer + synchronized route bar (`postMessage` via `atoms-inspector.js`).
-   - `Issue Report -> Resolve` bar catching Vite overlay & runtime errors and dispatching `resolve_error` to `Alex`.
+   - Implemented `src/lib/agents/mentions.ts` (`parseMentionTarget`, `parsePlanPayloadFromText`) and `src/lib/agents/roles.ts` (`runMikePlanTurn`, `runRoleStreamTurn` for `Mike`, `Emma`, `Bob`), enhanced `engineer.ts` (`maxSteps: 12`, `architectContext`, `selectedElement`, `errorContext`, `atomsDB` & hash/state routing rules), and upgraded `/api/chat` (`plan_create`, `plan_revise`, `plan_approve`, `Team` 4-role sequential SOP with per-role DB persistence, `@role` routing, `resolve_error`).
+2. **Cloud BaaS (`atomsDB`) & Multi-Layer Isolation**:
+   - Implemented `src/lib/security/rate-limit.ts`, `src/lib/security/baas-auth.ts`, `/api/baas/[projectId]/[collection]` (`OPTIONS`, `GET`, `POST`), `/api/baas/[projectId]/[collection]/[recordId]` (`OPTIONS`, `PATCH`, `DELETE`), and `/api/projects/[id]/records` (`GET`, `POST`, `PATCH`, `DELETE`).
+   - Updated `SandboxManager.injectSandboxEnv` to write project-scoped `VITE_ATOMS_PROJECT_ID`, `VITE_ATOMS_BAAS_URL`, and `VITE_ATOMS_PROJECT_TOKEN` into sandbox `.env.local`.
+   - Updated `atomsDB.ts` (+ `template-files.ts` mirror) to namespace offline `localStorage` keys by `projectId`, and hardened workspace + `/p/[id]` `<iframe>`s with `sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"`.
+3. **Whitebox Panels & Self-Healing UI**:
+   - Implemented `CodePanel.tsx` (Monaco `vs-dark` + `PUT /api/projects/[id]/files`), `DatabasePanel.tsx`, `TerminalPanel.tsx` (`GET /api/projects/[id]/sandbox/logs`), `ConsoleDrawer.tsx`, `PlanCard.tsx`, `AgentBadge.tsx`, `IssueReportBar.tsx`, `STARTER_TEMPLATES`, and upgraded `HomeClient.tsx` & `WorkspaceClient.tsx` (Desktop/Tablet/Mobile viewport, synced route bar, `postMessage` bridge).
 4. **Export & Option B Static Hosting Publish**:
-   - Install `@vercel/blob` (`BLOB_READ_WRITE_TOKEN`) and extend `projects` schema with `published_url`, `published_version`, `published_at`.
-   - Implement `POST /api/projects/[id]/publish` (`maxDuration = 180`): temporary `.env.production`, `npx vite build --base=./`, strip dev `/atoms-inspector.js`, upload `dist/**` to Vercel Blob (`published/${projectId}/v${version}/...`), remove `.env.production` & `dist/`, persist publish metadata.
-   - Implement `DELETE /api/projects/[id]/publish` and clean Blob assets on project deletion.
-   - Build `/p/[id]` public page rendering `published_url` inside a sandboxed `<iframe>` (zero Sandbox wake/CPU usage) + `Export ZIP` (`jszip`) + starter templates.
+   - Installed `@vercel/blob` and `@monaco-editor/react`; added `publishedUrl`, `publishedVersion`, `publishedAt` to `projects` (`drizzle-kit@latest` + `schemaFilter: ['public']`).
+   - Implemented `src/lib/publish/blob-helpers.ts`, `src/lib/publish/blob-publisher.ts` (`publishProjectToBlob`, `deletePublishedBlobsBestEffort`), `POST / DELETE /api/projects/[id]/publish`, `PublishModal.tsx`, `src/app/p/[id]/page.tsx`, and client-side `Export ZIP` (`jszip`).
+   - *Verified*: `npm test` (9 files / 20 tests), `npm run typecheck`, `npm run build`, live `/api/baas/*` + `/api/projects/[id]/records` + `/api/projects/[id]/files` checks, and live Option B `POST /api/projects/[id]/publish` -> Vercel Blob CDN HTTP `200` (dev inspector stripped) -> `/p/[id]` sandboxed iframe HTTP `200` -> `DELETE publish` & project cleanup passed.
 
 ## M3: P1 Derivative Features & Production Deployment — **Planned**
 
