@@ -1,6 +1,6 @@
 # Milestones and Roadmap (`M0` – `M3`)
 
-> Canonical source docs: [requirements.md](../../../../docs/requirements.md) · [design.md](../../../../docs/design.md) · [implementation-plan.md](../../../../docs/implementation-plan.md)
+> Canonical source docs: [requirements.md](../../../../docs/requirements.md) · [design.md](../../../../docs/design.md) · [implementation-plan.md](../../../../docs/implementation-plan.md) · [project-summary.md](../../../../docs/project-summary.md)
 
 ## M0: Infrastructure & Smoke Verification — **Done**
 
@@ -43,4 +43,4 @@
 
 1. **Design Tab**: Visual Select-to-Edit (`ATOMS_SET_INSPECT_MODE` / `ATOMS_ELEMENT_SELECTED` React Fiber `sourceFile:sourceLine`) + Semantic Theme & Radius Switcher (`ATOMS_PREVIEW_THEME` + persist to `src/index.css` & `projects.theme_config`).
 2. **Versions & Remix**: `Versions` drawer (`GET /api/projects/[id]/versions`, `GET/POST /api/projects/[id]/versions/[v]` read-only preview vs `Restore`/`Revert`) and `/discover` gallery (`GET /api/projects/discover`, `POST /api/projects/[id]/remix`).
-3. **Vercel Production Deploy**: Sync encrypted env vars (`DATABASE_URL`, `BLOB_READ_WRITE_TOKEN`, `VERCEL_SANDBOX_SNAPSHOT_ID`, `LLM_*`, `APP_TOKEN_SECRET`, `CLIENT_COOKIE_SECRET`; OIDC auto-injected) and run full online acceptance checklist.
+3. **Vercel Production Deploy** — **Done** (`https://atoms-demo-five.vercel.app`, 6 app secrets synced to Production/Preview, live `GET/POST/DELETE /api/projects` & `/icon.svg` verified; optional `VERCEL_SANDBOX_SNAPSHOT_ID` still pending for faster cold boots).
