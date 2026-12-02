@@ -53,7 +53,7 @@ export interface ErrorContextPayload {
 export interface ChatRequestPayload {
   projectId: string;
   prompt: string;
-  workflowMode: WorkflowMode;
+  workflowMode?: WorkflowMode;
   agentMode: AgentMode;
   action?: 'chat' | 'plan_approve' | 'plan_revise' | 'resolve_error';
   targetAgent?: AgentName;
@@ -63,6 +63,7 @@ export interface ChatRequestPayload {
 
 export type ChatStreamEvent =
   | { type: 'agent-start'; messageId: string; agent: AgentName }
+  | { type: 'handoff'; from: AgentName; to: AgentName; reason?: string }
   | { type: 'text-delta'; messageId: string; delta: string }
   | {
       type: 'plan-card';
@@ -74,7 +75,14 @@ export type ChatStreamEvent =
     }
   | { type: 'tool-step'; messageId: string; step: ToolStep }
   | { type: 'terminal-chunk'; chunk: string }
+  | { type: 'sandbox-waking' }
   | { type: 'sandbox-ready'; sandboxId: string; previewUrl: string }
+  | {
+      type: 'doc-created';
+      path: string;
+      title: string;
+      versionNumber: number;
+    }
   | {
       type: 'version-created';
       versionNumber: number;

@@ -1,8 +1,9 @@
-import { eq } from 'drizzle-orm';
+import { desc, eq } from 'drizzle-orm';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
+import { hasRunnableAppFiles } from '@/lib/agents/mentions';
 import { getDb } from '@/lib/db';
-import { projects } from '@/lib/db/schema';
+import { projects, snapshots } from '@/lib/db/schema';
 import {
   BlobNotConfiguredError,
   deletePublishedBlobsBestEffort,
@@ -39,6 +40,20 @@ export async function POST(
     }
     if (project.clientId !== clientId) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
+
+    const [latestSnap] = await db
+      .select({ files: snapshots.files })
+      .from(snapshots)
+      .where(eq(snapshots.projectId, id))
+      .orderBy(desc(snapshots.versionNumber))
+      .limit(1);
+
+    if (!hasRunnableAppFiles(latestSnap?.files ?? {})) {
+      return NextResponse.json(
+        { error: '当前项目尚未生成可运行的应用代码，无法发布' },
+        { status: 400 }
+      );
     }
 
     const appOrigin = new URL(req.url).origin;

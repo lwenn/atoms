@@ -6,6 +6,9 @@ import type { Monaco } from '@monaco-editor/react';
 import {
   ChevronDown,
   ChevronRight,
+  Code2,
+  Download,
+  Eye,
   FileCode2,
   Folder,
   FolderOpen,
@@ -13,6 +16,7 @@ import {
   Save,
   Search,
 } from 'lucide-react';
+import { MarkdownContent } from '@/components/chat/MarkdownContent';
 import {
   buildFileTree,
   collectFolderPaths,
@@ -39,6 +43,8 @@ interface CodePanelProps {
   projectId: string;
   files: Record<string, string>;
   changedFiles: ChangedFile[];
+  selectedPathOverride?: string | null;
+  onSelectPath?: (path: string) => void;
   onSaved: (result: {
     versionNumber: number;
     files: Record<string, string>;
@@ -62,14 +68,20 @@ export function CodePanel({
   projectId,
   files,
   changedFiles,
+  selectedPathOverride,
+  onSelectPath,
   onSaved,
 }: CodePanelProps) {
   const sortedPaths = useMemo(() => Object.keys(files).sort(), [files]);
   const [search, setSearch] = useState('');
-  const [selectedPath, setSelectedPath] = useState<string>(() =>
-    files['src/App.tsx'] ? 'src/App.tsx' : (sortedPaths[0] ?? '')
-  );
+  const [selectedPath, setSelectedPath] = useState<string>(() => {
+    if (selectedPathOverride && selectedPathOverride in files) {
+      return selectedPathOverride;
+    }
+    return files['src/App.tsx'] ? 'src/App.tsx' : (sortedPaths[0] ?? '');
+  });
   const [draft, setDraft] = useState<string>('');
+  const [mdViewMode, setMdViewMode] = useState<'preview' | 'edit'>('preview');
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(
@@ -79,14 +91,26 @@ export function CodePanel({
   const monacoRef = useRef<Monaco | null>(null);
 
   useEffect(() => {
+    if (selectedPathOverride && selectedPathOverride in files) {
+      setSelectedPath(selectedPathOverride);
+      setDraft(files[selectedPathOverride] ?? '');
+      setStatusMsg(null);
+      if (/\.(md|markdown)$/i.test(selectedPathOverride)) {
+        setMdViewMode('preview');
+      }
+    }
+  }, [files, selectedPathOverride]);
+
+  useEffect(() => {
     if (!selectedPath || !(selectedPath in files)) {
       const next = files['src/App.tsx'] ? 'src/App.tsx' : (sortedPaths[0] ?? '');
       setSelectedPath(next);
       setDraft(next ? (files[next] ?? '') : '');
+      onSelectPath?.(next);
     } else {
       setDraft(files[selectedPath] ?? '');
     }
-  }, [files, selectedPath, sortedPaths]);
+  }, [files, onSelectPath, selectedPath, sortedPaths]);
 
   useEffect(() => {
     if (monacoRef.current) {
@@ -221,8 +245,12 @@ export function CodePanel({
           type="button"
           onClick={() => {
             setSelectedPath(node.path);
+            onSelectPath?.(node.path);
             setDraft(files[node.path] ?? '');
             setStatusMsg(null);
+            if (/\.(md|markdown)$/i.test(node.path)) {
+              setMdViewMode('preview');
+            }
           }}
           style={{ paddingLeft: paddingLeft + 14 }}
           className={`w-full flex items-center justify-between gap-1.5 pr-2 py-1 rounded-md text-left text-xs transition-colors ${
@@ -295,7 +323,7 @@ export function CodePanel({
         </div>
       </aside>
 
-      {/* Monaco Editor */}
+      {/* Monaco / Markdown Viewer */}
       <div className="flex-1 flex flex-col min-w-0">
         <div className="h-9 shrink-0 border-b border-zinc-800 bg-[#18181b] px-3 flex items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-2 min-w-0">
@@ -313,43 +341,103 @@ export function CodePanel({
               </span>
             )}
           </div>
-          <button
-            type="button"
-            disabled={!isDirty || saving}
-            onClick={() => void handleSave()}
-            className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 hover:bg-blue-500 disabled:bg-zinc-800 disabled:text-zinc-500 px-2.5 py-1 text-xs font-medium text-white transition-colors"
-          >
-            {saving ? (
-              <Loader2 className="w-3 h-3 animate-spin" />
-            ) : (
-              <Save className="w-3 h-3" />
+          <div className="flex items-center gap-1.5 shrink-0">
+            {selectedPath && /\.(md|markdown)$/i.test(selectedPath) && (
+              <>
+                <div className="inline-flex rounded-md border border-zinc-800 bg-zinc-900 p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setMdViewMode('preview')}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded ${
+                      mdViewMode === 'preview'
+                        ? 'bg-zinc-700 text-white'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    <Eye className="w-3 h-3" />
+                    预览
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMdViewMode('edit')}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded ${
+                      mdViewMode === 'edit'
+                        ? 'bg-zinc-700 text-white'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    <Code2 className="w-3 h-3" />
+                    编辑
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const blob = new Blob([draft], { type: 'text/markdown;charset=utf-8' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = selectedPath.split('/').pop() || 'document.md';
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    URL.revokeObjectURL(url);
+                  }}
+                  title="下载 Markdown 文档"
+                  className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 px-2 py-1 text-[11px] text-zinc-300"
+                >
+                  <Download className="w-3 h-3" />
+                  下载
+                </button>
+              </>
             )}
-            保存并热更新
-          </button>
+
+            <button
+              type="button"
+              disabled={!isDirty || saving}
+              onClick={() => void handleSave()}
+              className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 hover:bg-blue-500 disabled:bg-zinc-800 disabled:text-zinc-500 px-2.5 py-1 text-xs font-medium text-white transition-colors"
+            >
+              {saving ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <Save className="w-3 h-3" />
+              )}
+              保存并同步
+            </button>
+          </div>
         </div>
 
-        <div className="flex-1 min-h-0">
+        <div className="flex-1 min-h-0 flex flex-col">
           {selectedPath ? (
-            <MonacoEditor
-              height="100%"
-              theme="vs-dark"
-              path={`file:///${selectedPath}`}
-              language={detectLanguage(selectedPath)}
-              value={draft}
-              beforeMount={(monaco) => {
-                monacoRef.current = monaco;
-                configureMonacoWorkspace(monaco, files);
-              }}
-              onChange={(val) => setDraft(val ?? '')}
-              options={{
-                minimap: { enabled: false },
-                fontSize: 13,
-                tabSize: 2,
-                wordWrap: 'on',
-                scrollBeyondLastLine: false,
-                automaticLayout: true,
-              }}
-            />
+            /\.(md|markdown)$/i.test(selectedPath) && mdViewMode === 'preview' ? (
+              <div className="flex-1 overflow-y-auto p-6 bg-[#111114]">
+                <div className="max-w-3xl mx-auto rounded-xl border border-zinc-800 bg-[#18181b] p-6">
+                  <MarkdownContent content={draft} />
+                </div>
+              </div>
+            ) : (
+              <MonacoEditor
+                height="100%"
+                theme="vs-dark"
+                path={`file:///${selectedPath}`}
+                language={detectLanguage(selectedPath)}
+                value={draft}
+                beforeMount={(monaco) => {
+                  monacoRef.current = monaco;
+                  configureMonacoWorkspace(monaco, files);
+                }}
+                onChange={(val) => setDraft(val ?? '')}
+                options={{
+                  minimap: { enabled: false },
+                  fontSize: 13,
+                  tabSize: 2,
+                  wordWrap: 'on',
+                  scrollBeyondLastLine: false,
+                  automaticLayout: true,
+                }}
+              />
+            )
           ) : (
             <div className="h-full flex items-center justify-center text-xs text-zinc-500">
               从左侧选择文件进行查看或编辑

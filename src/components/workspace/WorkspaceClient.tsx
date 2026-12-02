@@ -10,6 +10,8 @@ import {
 import JSZip from 'jszip';
 import {
   AlertCircle,
+  ArrowDown,
+  ArrowRight,
   AtSign,
   CheckCircle2,
   ChevronDown,
@@ -19,7 +21,6 @@ import {
   Download,
   ExternalLink,
   Eye,
-  FileCheck2,
   Layers,
   Loader2,
   Monitor,
@@ -50,6 +51,10 @@ import {
 import { DatabasePanel } from '@/components/workspace/DatabasePanel';
 import { PublishModal } from '@/components/workspace/PublishModal';
 import { TerminalPanel } from '@/components/workspace/TerminalPanel';
+import {
+  formatHandoffMessage,
+  hasRunnableAppFiles,
+} from '@/lib/agents/mentions';
 import type {
   AgentMode,
   ChangedFile,
@@ -65,6 +70,7 @@ interface ProjectRecord {
   title: string;
   workflowMode: WorkflowMode;
   agentMode: AgentMode;
+  generationStatus?: 'idle' | 'running';
   currentVersion: number;
   sandboxStatus: string;
   previewUrl: string | null;
@@ -150,8 +156,8 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
   const [loadingProject, setLoadingProject] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  const [workflowMode, setWorkflowMode] = useState<WorkflowMode>('build');
   const [agentMode, setAgentMode] = useState<AgentMode>('team');
+  const [selectedCodePath, setSelectedCodePath] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<RightTab>('preview');
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -175,21 +181,76 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
   const [input, setInput] = useState('');
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamError, setStreamError] = useState<string | null>(null);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
-  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const shouldAutoScrollRef = useRef(true);
+  const scrollRafRef = useRef<number | null>(null);
+  const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const mountedRef = useRef(true);
   const initializedRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+      if (pollTimerRef.current) {
+        clearInterval(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const consoleErrorCount = useMemo(
     () => consoleEntries.filter((e) => e.level === 'error').length,
     [consoleEntries]
   );
 
+  const hasAppCode = useMemo(() => hasRunnableAppFiles(files), [files]);
+
+  const handleChatScroll = useCallback(() => {
+    const el = chatScrollRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distanceFromBottom <= 80;
+    shouldAutoScrollRef.current = nearBottom;
+    setShowScrollToBottom(
+      !nearBottom && el.scrollHeight > el.clientHeight + 120
+    );
+  }, []);
+
+  const scrollChatToBottom = useCallback((force = false) => {
+    if (force) {
+      shouldAutoScrollRef.current = true;
+      setShowScrollToBottom(false);
+    } else if (!shouldAutoScrollRef.current) {
+      return;
+    }
+
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const el = chatScrollRef.current;
+      if (!el) return;
+      el.scrollTop = el.scrollHeight;
+    });
+  }, []);
+
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
+    return () => {
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    scrollChatToBottom(false);
+  }, [messages, scrollChatToBottom]);
 
   // Listen to cross-origin atoms-inspector postMessages
   useEffect(() => {
@@ -259,6 +320,7 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
       files?: Record<string, string>;
       changedFiles?: ChangedFile[];
     };
+    if (!mountedRef.current) return null;
     if (data.project) setProject(data.project);
     if (data.messages) setMessages(data.messages);
     if (data.files) setFiles(data.files);
@@ -279,16 +341,304 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
       if (!res.ok || !data.previewUrl) {
         throw new Error(data.error || 'Failed to wake sandbox');
       }
+      if (!mountedRef.current) return;
       setPreviewUrl(data.previewUrl);
       setSandboxState('ready');
       setIframeKey((k) => k + 1);
     } catch (err) {
+      if (!mountedRef.current) return;
       setSandboxState('error');
       setStreamError(
         err instanceof Error ? err.message : '沙箱唤醒失败，请重试'
       );
     }
   }, [projectId]);
+
+  const consumeSseResponse = useCallback(
+    async (
+      res: Response,
+      opts: {
+        isInitialBuild: boolean;
+        persistedMessageIds?: Set<string>;
+        persistedHandoffContents?: Set<string>;
+      }
+    ) => {
+      if (!res.body) return;
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let activeAssistantId: string | null = null;
+      let isBuildingTurn = opts.isInitialBuild;
+
+      const handleEvent = (ev: ChatStreamEvent) => {
+        if (!mountedRef.current) return;
+
+        if (ev.type === 'agent-start') {
+          activeAssistantId = ev.messageId;
+          if (opts.persistedMessageIds?.has(ev.messageId)) return;
+          setMessages((prev) =>
+            prev.some((m) => m.id === ev.messageId)
+              ? prev
+              : [
+                  ...prev,
+                  {
+                    id: ev.messageId,
+                    role: 'assistant',
+                    agentName: ev.agent,
+                    content: '',
+                    toolSteps: [],
+                    relatedVersion: null,
+                  },
+                ]
+          );
+        } else if (ev.type === 'handoff') {
+          const handoffText = formatHandoffMessage(
+            ev.from,
+            ev.to,
+            ev.reason
+          );
+          if (opts.persistedHandoffContents?.has(handoffText)) return;
+          opts.persistedHandoffContents?.add(handoffText);
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `handoff-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              role: 'system',
+              agentName: null,
+              content: handoffText,
+              relatedVersion: null,
+            },
+          ]);
+        } else if (ev.type === 'text-delta') {
+          if (opts.persistedMessageIds?.has(ev.messageId)) return;
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === ev.messageId
+                ? { ...m, content: m.content + ev.delta }
+                : m
+            )
+          );
+        } else if (ev.type === 'plan-card') {
+          if (opts.persistedMessageIds?.has(ev.messageId)) return;
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === ev.messageId
+                ? { ...m, planPayload: { ...ev.plan, status: 'pending' } }
+                : m
+            )
+          );
+        } else if (ev.type === 'tool-step') {
+          if (opts.persistedMessageIds?.has(ev.messageId)) return;
+          setMessages((prev) =>
+            prev.map((m) => {
+              if (m.id !== ev.messageId) return m;
+              const steps = m.toolSteps ? [...m.toolSteps] : [];
+              const idx = steps.findIndex((s) => s.id === ev.step.id);
+              if (idx >= 0) steps[idx] = ev.step;
+              else steps.push(ev.step);
+              return { ...m, toolSteps: steps };
+            })
+          );
+        } else if (ev.type === 'terminal-chunk') {
+          setTerminalChunks((prev) => [...prev.slice(-199), ev.chunk]);
+        } else if (ev.type === 'sandbox-waking') {
+          isBuildingTurn = true;
+          setSandboxState((prev) => (prev === 'ready' ? 'building' : 'waking'));
+          setActiveTab('preview');
+        } else if (ev.type === 'sandbox-ready') {
+          setPreviewUrl(ev.previewUrl);
+          setSandboxState('ready');
+        } else if (ev.type === 'doc-created') {
+          setSelectedCodePath(ev.path);
+          setActiveTab('code');
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === activeAssistantId
+                ? { ...m, relatedVersion: ev.versionNumber }
+                : m
+            )
+          );
+          setProject((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  currentVersion: ev.versionNumber,
+                  title:
+                    prev.title === 'Untitled Project'
+                      ? ev.title
+                      : prev.title,
+                }
+              : prev
+          );
+          setSidebarRefresh((n) => n + 1);
+        } else if (ev.type === 'version-created') {
+          setCapturedIssue(null);
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === activeAssistantId
+                ? { ...m, relatedVersion: ev.versionNumber }
+                : m
+            )
+          );
+          setProject((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  currentVersion: ev.versionNumber,
+                  title:
+                    prev.title === 'Untitled Project'
+                      ? ev.summary
+                      : prev.title,
+                }
+              : prev
+          );
+          setIframeKey((k) => k + 1);
+          setSidebarRefresh((n) => n + 1);
+        } else if (ev.type === 'stopped') {
+          if (ev.savedPartialVersion !== undefined) {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === activeAssistantId
+                  ? { ...m, relatedVersion: ev.savedPartialVersion }
+                  : m
+              )
+            );
+            setProject((prev) =>
+              prev
+                ? { ...prev, currentVersion: ev.savedPartialVersion! }
+                : prev
+            );
+            setIframeKey((k) => k + 1);
+            setSidebarRefresh((n) => n + 1);
+          }
+        } else if (ev.type === 'error') {
+          setStreamError(ev.message);
+          if (isBuildingTurn) setSandboxState('error');
+        }
+      };
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
+
+        for (const line of lines) {
+          const trimmedLine = line.trim();
+          if (!trimmedLine || trimmedLine.startsWith(':')) continue;
+          if (trimmedLine.startsWith('data: ')) {
+            try {
+              const parsed = JSON.parse(
+                trimmedLine.slice(6)
+              ) as ChatStreamEvent;
+              handleEvent(parsed);
+            } catch {
+              // ignore malformed SSE line
+            }
+          }
+        }
+      }
+
+      if (mountedRef.current) {
+        await syncProjectFromServer();
+        setSidebarRefresh((n) => n + 1);
+      }
+    },
+    [syncProjectFromServer]
+  );
+
+  const attachToActiveRun = useCallback(
+    async (
+      loadedMessages: WorkspaceMessage[],
+      loadedFiles: Record<string, string>
+    ) => {
+      if (!mountedRef.current) return;
+      setIsStreaming(true);
+
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      const lastUserIdx = loadedMessages
+        .map((m) => m.role)
+        .lastIndexOf('user');
+      const recentSlice =
+        lastUserIdx >= 0 ? loadedMessages.slice(lastUserIdx + 1) : loadedMessages;
+      const persistedMessageIds = new Set(recentSlice.map((m) => m.id));
+      const persistedHandoffContents = new Set(
+        recentSlice.filter((m) => m.role === 'system').map((m) => m.content)
+      );
+
+      try {
+        const res = await fetch(`/api/chat/stream?projectId=${projectId}`, {
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+
+        if (res.status === 200 && res.body) {
+          await consumeSseResponse(res, {
+            isInitialBuild: hasRunnableAppFiles(loadedFiles),
+            persistedMessageIds,
+            persistedHandoffContents,
+          });
+          return;
+        }
+
+        if (res.status === 204) {
+          const finishPolling = async () => {
+            if (pollTimerRef.current) {
+              clearInterval(pollTimerRef.current);
+              pollTimerRef.current = null;
+            }
+            const latest = await syncProjectFromServer();
+            if (!mountedRef.current) return;
+            setIsStreaming(false);
+            setSidebarRefresh((n) => n + 1);
+            if (latest?.files && hasRunnableAppFiles(latest.files)) {
+              void wakeSandbox();
+            }
+          };
+
+          await new Promise<void>((resolve) => {
+            pollTimerRef.current = setInterval(async () => {
+              if (!mountedRef.current || controller.signal.aborted) {
+                if (pollTimerRef.current) {
+                  clearInterval(pollTimerRef.current);
+                  pollTimerRef.current = null;
+                }
+                resolve();
+                return;
+              }
+              const latest = await syncProjectFromServer();
+              if (latest?.project?.generationStatus !== 'running') {
+                await finishPolling();
+                resolve();
+              }
+            }, 2500);
+          });
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return;
+        }
+        if (mountedRef.current) {
+          setStreamError(
+            err instanceof Error ? err.message : '恢复生成流监听失败'
+          );
+        }
+      } finally {
+        if (abortRef.current === controller) {
+          abortRef.current = null;
+        }
+        if (mountedRef.current) {
+          setIsStreaming(false);
+          setSandboxState((prev) => (prev === 'building' ? 'ready' : prev));
+        }
+      }
+    },
+    [consumeSseResponse, projectId, syncProjectFromServer, wakeSandbox]
+  );
 
   const sendPrompt = useCallback(
     async (
@@ -303,19 +653,14 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
       const trimmed = promptText.trim();
       if (!trimmed || isStreaming) return;
 
-      const activeWorkflow = opts?.workflowModeOverride ?? workflowMode;
       const activeAgentMode = opts?.agentModeOverride ?? agentMode;
       const action = opts?.action ?? 'chat';
-      const willBuild =
-        activeWorkflow === 'build' ||
-        action === 'plan_approve' ||
-        action === 'resolve_error';
+      const isBuildingTurn =
+        action === 'plan_approve' || action === 'resolve_error';
 
       setStreamError(null);
       setIsStreaming(true);
-      if (willBuild) {
-        setSandboxState((prev) => (prev === 'ready' ? 'building' : 'waking'));
-      }
+      setSidebarRefresh((n) => n + 1);
 
       const userMsgId = `local_user_${Date.now()}`;
       setMessages((prev) => [
@@ -327,12 +672,10 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
           content: trimmed,
         },
       ]);
+      scrollChatToBottom(true);
 
       const controller = new AbortController();
       abortRef.current = controller;
-
-      let activeAssistantId: string | null = null;
-      let shouldRefreshFiles = false;
 
       try {
         const res = await fetch('/api/chat', {
@@ -341,7 +684,9 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
           body: JSON.stringify({
             projectId,
             prompt: trimmed,
-            workflowMode: activeWorkflow,
+            ...(opts?.workflowModeOverride
+              ? { workflowMode: opts.workflowModeOverride }
+              : {}),
             agentMode: activeAgentMode,
             action,
             ...(opts?.errorContext ? { errorContext: opts.errorContext } : {}),
@@ -356,132 +701,9 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
           throw new Error(errJson.error || `Chat failed (${res.status})`);
         }
 
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-
-        const handleEvent = (ev: ChatStreamEvent) => {
-          if (ev.type === 'agent-start') {
-            activeAssistantId = ev.messageId;
-            setMessages((prev) => [
-              ...prev,
-              {
-                id: ev.messageId,
-                role: 'assistant',
-                agentName: ev.agent,
-                content: '',
-                toolSteps: [],
-                relatedVersion: null,
-              },
-            ]);
-          } else if (ev.type === 'text-delta') {
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === ev.messageId
-                  ? { ...m, content: m.content + ev.delta }
-                  : m
-              )
-            );
-          } else if (ev.type === 'plan-card') {
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === ev.messageId
-                  ? { ...m, planPayload: { ...ev.plan, status: 'pending' } }
-                  : m
-              )
-            );
-          } else if (ev.type === 'tool-step') {
-            setMessages((prev) =>
-              prev.map((m) => {
-                if (m.id !== ev.messageId) return m;
-                const steps = m.toolSteps ? [...m.toolSteps] : [];
-                const idx = steps.findIndex((s) => s.id === ev.step.id);
-                if (idx >= 0) steps[idx] = ev.step;
-                else steps.push(ev.step);
-                return { ...m, toolSteps: steps };
-              })
-            );
-          } else if (ev.type === 'terminal-chunk') {
-            setTerminalChunks((prev) => [...prev.slice(-199), ev.chunk]);
-          } else if (ev.type === 'sandbox-ready') {
-            setPreviewUrl(ev.previewUrl);
-            setSandboxState('ready');
-          } else if (ev.type === 'version-created') {
-            shouldRefreshFiles = true;
-            setCapturedIssue(null);
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === activeAssistantId
-                  ? { ...m, relatedVersion: ev.versionNumber }
-                  : m
-              )
-            );
-            setProject((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    currentVersion: ev.versionNumber,
-                    title:
-                      prev.title === 'Untitled Project'
-                        ? ev.summary
-                        : prev.title,
-                  }
-                : prev
-            );
-            setIframeKey((k) => k + 1);
-            setSidebarRefresh((n) => n + 1);
-          } else if (ev.type === 'stopped') {
-            if (ev.savedPartialVersion !== undefined) {
-              shouldRefreshFiles = true;
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === activeAssistantId
-                    ? { ...m, relatedVersion: ev.savedPartialVersion }
-                    : m
-                )
-              );
-              setProject((prev) =>
-                prev
-                  ? { ...prev, currentVersion: ev.savedPartialVersion! }
-                  : prev
-              );
-              setIframeKey((k) => k + 1);
-              setSidebarRefresh((n) => n + 1);
-            }
-          } else if (ev.type === 'error') {
-            setStreamError(ev.message);
-            if (willBuild) setSandboxState('error');
-          }
-        };
-
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-
-          const lines = buffer.split('\n');
-          buffer = lines.pop() ?? '';
-
-          for (const line of lines) {
-            const trimmedLine = line.trim();
-            if (!trimmedLine || trimmedLine.startsWith(':')) continue;
-            if (trimmedLine.startsWith('data: ')) {
-              try {
-                const parsed = JSON.parse(
-                  trimmedLine.slice(6)
-                ) as ChatStreamEvent;
-                handleEvent(parsed);
-              } catch {
-                // ignore malformed SSE line
-              }
-            }
-          }
-        }
-
-        if (shouldRefreshFiles) {
-          await syncProjectFromServer();
-        }
+        await consumeSseResponse(res, { isInitialBuild: isBuildingTurn });
       } catch (err) {
+        if (!mountedRef.current) return;
         if (err instanceof DOMException && err.name === 'AbortError') {
           await syncProjectFromServer();
           setSidebarRefresh((n) => n + 1);
@@ -490,15 +712,26 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
           setStreamError(
             err instanceof Error ? err.message : '生成过程发生异常'
           );
-          if (willBuild) setSandboxState('error');
+          if (isBuildingTurn) setSandboxState('error');
         }
       } finally {
-        abortRef.current = null;
-        setIsStreaming(false);
-        setSandboxState((prev) => (prev === 'building' ? 'ready' : prev));
+        if (abortRef.current === controller) {
+          abortRef.current = null;
+        }
+        if (mountedRef.current) {
+          setIsStreaming(false);
+          setSandboxState((prev) => (prev === 'building' ? 'ready' : prev));
+        }
       }
     },
-    [agentMode, isStreaming, projectId, syncProjectFromServer, workflowMode]
+    [
+      agentMode,
+      consumeSseResponse,
+      isStreaming,
+      projectId,
+      scrollChatToBottom,
+      syncProjectFromServer,
+    ]
   );
 
   useEffect(() => {
@@ -521,11 +754,13 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
         if (!res.ok || !data.project) {
           throw new Error(data.error || '无法加载项目');
         }
+        if (!mountedRef.current) return;
+        const loadedFiles = data.files ?? {};
+        const loadedMessages = data.messages ?? [];
         setProject(data.project);
-        setWorkflowMode(data.project.workflowMode);
         setAgentMode(data.project.agentMode);
-        setMessages(data.messages ?? []);
-        setFiles(data.files ?? {});
+        setMessages(loadedMessages);
+        setFiles(loadedFiles);
         setChangedFiles(data.changedFiles ?? []);
 
         const pendingKey = `atoms_pending_prompt_${projectId}`;
@@ -534,43 +769,55 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
           sessionStorage.removeItem(pendingKey);
           setLoadingProject(false);
           let pendingPrompt = rawPending;
-          let pendingWf = data.project.workflowMode;
           let pendingAm = data.project.agentMode;
           try {
             const parsed = JSON.parse(rawPending) as {
               prompt?: string;
-              workflowMode?: WorkflowMode;
               agentMode?: AgentMode;
             };
             if (parsed.prompt) {
               pendingPrompt = parsed.prompt;
-              if (parsed.workflowMode) pendingWf = parsed.workflowMode;
               if (parsed.agentMode) pendingAm = parsed.agentMode;
             }
           } catch {
             // plain string fallback
           }
-          setWorkflowMode(pendingWf);
           setAgentMode(pendingAm);
           void sendPrompt(pendingPrompt, {
-            workflowModeOverride: pendingWf,
             agentModeOverride: pendingAm,
           });
           return;
         }
 
-        if (data.project.currentVersion > 0 || data.messages?.length) {
+        if (data.project.generationStatus === 'running') {
+          void attachToActiveRun(loadedMessages, loadedFiles);
+          return;
+        }
+
+        if (hasRunnableAppFiles(loadedFiles)) {
           void wakeSandbox();
+        } else {
+          const firstDoc = Object.keys(loadedFiles)
+            .filter((p) => p.startsWith('docs/') && p.toLowerCase().endsWith('.md'))
+            .sort()[0];
+          if (firstDoc) {
+            setSelectedCodePath(firstDoc);
+            setActiveTab('code');
+          }
         }
       } catch (err) {
-        setLoadError(err instanceof Error ? err.message : '加载项目失败');
+        if (mountedRef.current) {
+          setLoadError(err instanceof Error ? err.message : '加载项目失败');
+        }
       } finally {
-        setLoadingProject(false);
+        if (mountedRef.current) {
+          setLoadingProject(false);
+        }
       }
     }
 
     void loadProject();
-  }, [projectId, sendPrompt, wakeSandbox]);
+  }, [attachToActiveRun, projectId, sendPrompt, wakeSandbox]);
 
   async function handleExportZip() {
     if (exporting || Object.keys(files).length === 0) return;
@@ -612,7 +859,11 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
   }
 
   function handleStop() {
-    abortRef.current?.abort();
+    void fetch('/api/chat/stop', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ projectId }),
+    }).catch(() => undefined);
   }
 
   function handleSubmitInput() {
@@ -753,11 +1004,17 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
 
             <button
               type="button"
+              disabled={!hasAppCode && !project?.isPublished}
               onClick={() => setPublishModalOpen(true)}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+              title={
+                !hasAppCode && !project?.isPublished
+                  ? '请先生成应用代码后再发布'
+                  : '构建并发布静态应用'
+              }
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
                 project?.isPublished
                   ? 'border border-emerald-500/40 bg-emerald-600/20 text-emerald-200 hover:bg-emerald-600/30'
-                  : 'bg-blue-600 hover:bg-blue-500 text-white'
+                  : 'bg-blue-600 hover:bg-blue-500 disabled:bg-zinc-800 disabled:text-zinc-500 text-white'
               }`}
             >
               <Rocket className="w-3.5 h-3.5" />
@@ -770,7 +1027,13 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
         <div className="flex-1 flex min-h-0">
           {/* Left Chat Stream Pane */}
           <section className="w-[40%] min-w-[330px] max-w-[540px] border-r border-zinc-800 flex flex-col bg-[#18181b]">
-            <div className="flex-1 overflow-y-auto p-4 space-y-4">
+            <div className="relative flex-1 min-h-0 flex flex-col">
+              <div
+                ref={chatScrollRef}
+                onScroll={handleChatScroll}
+                style={{ overflowAnchor: 'none' }}
+                className="flex-1 overflow-y-auto p-4 space-y-4"
+              >
               {loadingProject ? (
                 <div className="flex items-center justify-center py-12 text-xs text-zinc-500 gap-2">
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -794,13 +1057,22 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
                       </div>
                     </div>
                   ) : msg.role === 'system' ? (
-                    <div
-                      key={msg.id}
-                      className="text-center text-[11px] text-zinc-500 py-1"
-                    >
-                      {msg.content}
-                      {msg.relatedVersion ? ` (v${msg.relatedVersion})` : ''}
-                    </div>
+                    msg.content.startsWith('已将任务指派：') ? (
+                      <div key={msg.id} className="flex justify-center py-1">
+                        <div className="inline-flex items-center gap-1.5 rounded-full border border-zinc-800 bg-zinc-900/90 px-3 py-1 text-[11px] text-zinc-400">
+                          <ArrowRight className="w-3 h-3 text-emerald-400 shrink-0" />
+                          <span>{msg.content}</span>
+                        </div>
+                      </div>
+                    ) : (
+                      <div
+                        key={msg.id}
+                        className="text-center text-[11px] text-zinc-500 py-1"
+                      >
+                        {msg.content}
+                        {msg.relatedVersion ? ` (v${msg.relatedVersion})` : ''}
+                      </div>
+                    )
                   ) : (
                     (() => {
                       const markdownBody = msg.content
@@ -835,13 +1107,11 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
                               <PlanCard
                                 plan={msg.planPayload}
                                 disabled={isStreaming}
-                                onApprove={() => {
-                                  setWorkflowMode('build');
+                                onApprove={() =>
                                   void sendPrompt('确认方案，开始构建应用。', {
                                     action: 'plan_approve',
-                                    workflowModeOverride: 'build',
-                                  });
-                                }}
+                                  })
+                                }
                                 onRevise={(feedback) =>
                                   void sendPrompt(feedback, {
                                     action: 'plan_revise',
@@ -853,12 +1123,16 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
 
                             {msg.relatedVersion !== null &&
                               msg.relatedVersion !== undefined && (
-                                <div className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs text-emerald-300">
+                                <button
+                                  type="button"
+                                  onClick={() => setActiveTab('code')}
+                                  className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/20 px-3 py-1.5 text-xs text-emerald-300 transition-colors"
+                                >
                                   <Layers className="w-3.5 h-3.5" />
                                   <span>
-                                    Version {msg.relatedVersion} 已保存至云端快照
+                                    Version {msg.relatedVersion} 已保存至工作区（点击查看文件）
                                   </span>
-                                </div>
+                                </button>
                               )}
                           </div>
                         </div>
@@ -869,13 +1143,23 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
               )}
 
               {streamError && (
-                <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-300 flex items-start gap-2">
+                <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-300 flex items-start gap-2 max-h-40 overflow-y-auto">
                   <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{streamError}</span>
+                  <span className="break-words min-w-0">{streamError}</span>
                 </div>
               )}
+              </div>
 
-              <div ref={messagesEndRef} />
+              {showScrollToBottom && (
+                <button
+                  type="button"
+                  onClick={() => scrollChatToBottom(true)}
+                  className="absolute bottom-3 right-4 inline-flex items-center gap-1 rounded-full border border-zinc-700 bg-zinc-900/95 hover:bg-zinc-800 px-3 py-1.5 text-[11px] text-zinc-200 shadow-lg backdrop-blur transition-colors"
+                >
+                  <ArrowDown className="w-3.5 h-3.5 text-blue-400" />
+                  <span>回到底部</span>
+                </button>
+              )}
             </div>
 
             {capturedIssue && (
@@ -909,7 +1193,7 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
                   popupPlacement="top"
                   rows={2}
                   disabled={isStreaming}
-                  placeholder="继续对话修改、输入 @ 呼出团队角色，或切换 Plan 模式..."
+                  placeholder="直接对话、@Emma 写文档，或描述需求自动触发应用构建..."
                   className="w-full resize-none bg-transparent text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none disabled:opacity-60"
                 />
                 <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
@@ -923,31 +1207,6 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
                     >
                       <AtSign className="w-3 h-3 text-blue-400" />
                     </button>
-                    <div className="inline-flex rounded-md border border-zinc-800 bg-zinc-900 p-0.5">
-                      <button
-                        type="button"
-                        onClick={() => setWorkflowMode('build')}
-                        className={`px-2 py-0.5 rounded ${
-                          workflowMode === 'build'
-                            ? 'bg-zinc-700 text-white'
-                            : 'text-zinc-400 hover:text-zinc-200'
-                        }`}
-                      >
-                        Build
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setWorkflowMode('plan')}
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded ${
-                          workflowMode === 'plan'
-                            ? 'bg-amber-600/30 text-amber-200'
-                            : 'text-zinc-400 hover:text-zinc-200'
-                        }`}
-                      >
-                        <FileCheck2 className="w-3 h-3" />
-                        Plan
-                      </button>
-                    </div>
 
                     <div className="inline-flex rounded-md border border-zinc-800 bg-zinc-900 p-0.5">
                       <button
@@ -1142,17 +1401,31 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
                     </div>
                   ) : (
                     <div className="text-center space-y-3 max-w-sm">
-                      <Loader2 className="w-7 h-7 animate-spin text-blue-500 mx-auto" />
-                      <div className="text-sm font-medium text-zinc-200">
-                        {sandboxState === 'waking'
-                          ? '正在拉起 Vercel Sandbox 并恢复代码快照...'
-                          : isStreaming
-                            ? '智能体团队正在构建应用，完成后将立即渲染预览...'
-                            : '沙箱尚未启动'}
-                      </div>
-                      <p className="text-xs text-zinc-500">
-                        应用将在隔离的 Node 22 MicroVM 中运行真实 Vite 服务
-                      </p>
+                      {sandboxState === 'waking' || sandboxState === 'building' ? (
+                        <>
+                          <Loader2 className="w-7 h-7 animate-spin text-blue-500 mx-auto" />
+                          <div className="text-sm font-medium text-zinc-200">
+                            {sandboxState === 'waking'
+                              ? '正在拉起 Vercel Sandbox 并恢复工作区...'
+                              : '智能体团队正在构建应用，完成后将立即渲染预览...'}
+                          </div>
+                          <p className="text-xs text-zinc-500">
+                            应用将在隔离的 Node 22 MicroVM 中运行真实 Vite 服务
+                          </p>
+                        </>
+                      ) : (
+                        <>
+                          <div className="w-10 h-10 rounded-full border border-zinc-800 bg-[#18181b] flex items-center justify-center mx-auto">
+                            <Eye className="w-5 h-5 text-zinc-400" />
+                          </div>
+                          <div className="text-sm font-medium text-zinc-200">
+                            按需预览 · 沙箱尚未启动
+                          </div>
+                          <p className="text-xs text-zinc-500 leading-relaxed">
+                            日常提问、讨论或生成 <code className="text-zinc-300">docs/*.md</code> 文档不会触发沙箱。当你发出构建或修改应用的指令时，将自动启动实时预览；文档可在顶部 <code className="text-zinc-300">Code</code> 标签中查看。
+                          </p>
+                        </>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1172,6 +1445,8 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
                 projectId={projectId}
                 files={files}
                 changedFiles={changedFiles}
+                selectedPathOverride={selectedCodePath}
+                onSelectPath={setSelectedCodePath}
                 onSaved={(res) => {
                   setFiles(res.files);
                   setChangedFiles(res.changedFiles);

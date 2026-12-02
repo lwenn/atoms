@@ -6,7 +6,6 @@ import {
   ArrowRight,
   AtSign,
   Code2,
-  FileCheck2,
   Loader2,
   Sparkles,
   Users,
@@ -15,13 +14,12 @@ import { insertMentionTrigger } from '@/components/chat/mention-utils';
 import { MentionTextarea } from '@/components/chat/MentionTextarea';
 import { Sidebar } from '@/components/sidebar/Sidebar';
 import { STARTER_TEMPLATES } from '@/lib/templates/starter-templates';
-import type { AgentMode, WorkflowMode } from '@/types/chat';
+import type { AgentMode } from '@/types/chat';
 
 export function HomeClient() {
   const router = useRouter();
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const [prompt, setPrompt] = useState('');
-  const [workflowMode, setWorkflowMode] = useState<WorkflowMode>('build');
   const [agentMode, setAgentMode] = useState<AgentMode>('team');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -43,7 +41,6 @@ export function HomeClient() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           title,
-          workflowMode,
           agentMode,
         }),
       });
@@ -61,7 +58,6 @@ export function HomeClient() {
         `atoms_pending_prompt_${data.project.id}`,
         JSON.stringify({
           prompt: finalPrompt,
-          workflowMode,
           agentMode,
         })
       );
@@ -132,33 +128,6 @@ export function HomeClient() {
                   <AtSign className="w-3.5 h-3.5 text-blue-400" />
                   <span>@角色</span>
                 </button>
-                {/* Build / Plan Switch */}
-                <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-900 p-0.5">
-                  <button
-                    type="button"
-                    onClick={() => setWorkflowMode('build')}
-                    className={`px-2.5 py-1 rounded-md transition-colors ${
-                      workflowMode === 'build'
-                        ? 'bg-zinc-700 text-white font-medium'
-                        : 'text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    Build
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setWorkflowMode('plan')}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md transition-colors ${
-                      workflowMode === 'plan'
-                        ? 'bg-amber-600/30 text-amber-200 font-medium'
-                        : 'text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    <FileCheck2 className="w-3 h-3" />
-                    Plan
-                  </button>
-                </div>
-
                 {/* Team / Engineer Switch */}
                 <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-900 p-0.5">
                   <button
@@ -205,7 +174,7 @@ export function HomeClient() {
                   </>
                 ) : (
                   <>
-                    {workflowMode === 'plan' ? 'Generate Plan' : 'Start Build'}
+                    Start
                     <ArrowRight className="w-4 h-4" />
                   </>
                 )}

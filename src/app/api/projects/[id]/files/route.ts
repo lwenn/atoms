@@ -8,7 +8,6 @@ import {
   computeChangedFiles,
   resolveSandboxAuth,
 } from '@/lib/sandbox/manager';
-import { BASE_TEMPLATE_FILES } from '@/lib/sandbox/template-files';
 import { applyWriteGuard } from '@/lib/sandbox/write-guard';
 import { getRequestClientId, UnauthorizedError } from '@/lib/security/session';
 
@@ -78,7 +77,7 @@ export async function PUT(
       .orderBy(desc(snapshots.versionNumber))
       .limit(1);
 
-    const prevFiles = latestSnap?.files ?? { ...BASE_TEMPLATE_FILES };
+    const prevFiles = latestSnap?.files ?? {};
     const nextFiles: Record<string, string> = { ...prevFiles };
     for (const file of guarded.files) {
       nextFiles[file.path] = file.content;

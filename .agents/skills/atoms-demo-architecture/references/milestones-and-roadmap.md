@@ -26,8 +26,8 @@
 
 ## M2: Full P0 + Option B Static Publish — **Done**
 
-1. **Multi-Agent 4-Role SOP & Plan Mode**:
-   - Implemented `src/lib/agents/mentions.ts` (`parseMentionTarget`, `parsePlanPayloadFromText`) and `src/lib/agents/roles.ts` (`runMikePlanTurn`, `runRoleStreamTurn` for `Mike`, `Emma`, `Bob`), enhanced `engineer.ts` (`maxSteps: 12`, `architectContext`, `selectedElement`, `errorContext`, `atomsDB` & hash/state routing rules), and upgraded `/api/chat` (`plan_create`, `plan_revise`, `plan_approve`, `Team` 4-role sequential SOP with per-role DB persistence, `@role` routing, `resolve_error`).
+1. **Multi-Agent 4-Role SOP, LLM Intent Router & Unified Docs**:
+   - Implemented `src/lib/agents/mentions.ts` (`parseMentionTarget` anywhere in prompt, `hasRunnableAppFiles`, `sanitizeDocPath`, `parseRouterDecision`, `parsePlanPayloadFromText`), `src/lib/agents/router.ts` (`classifyUserIntent` -> `'chat' | 'doc' | 'plan' | 'code'`), and `src/lib/agents/roles.ts` (`runMikePlanTurn`, `runRoleStreamTurn`, `runRoleDocumentTurn` writing `docs/*.md`), enhanced `engineer.ts` (`maxSteps: 12`, `architectContext`, `selectedElement`, `errorContext`, `atomsDB` & hash/state routing rules), and upgraded `/api/chat` (intent routing, `docs/*.md` persistence inside `snapshots.files`, server-driven `sandbox-waking`, `plan_approve`/`plan_revise`, `Team` 4-role SOP with `docs/*.md` auto-injection, `resolve_error`).
 2. **Cloud BaaS (`atomsDB`) & Multi-Layer Isolation**:
    - Implemented `src/lib/security/rate-limit.ts`, `src/lib/security/baas-auth.ts`, `/api/baas/[projectId]/[collection]` (`OPTIONS`, `GET`, `POST`), `/api/baas/[projectId]/[collection]/[recordId]` (`OPTIONS`, `PATCH`, `DELETE`), and `/api/projects/[id]/records` (`GET`, `POST`, `PATCH`, `DELETE`).
    - Updated `SandboxManager.injectSandboxEnv` to write project-scoped `VITE_ATOMS_PROJECT_ID`, `VITE_ATOMS_BAAS_URL`, and `VITE_ATOMS_PROJECT_TOKEN` into sandbox `.env.local`.

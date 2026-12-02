@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshCw, TerminalSquare } from 'lucide-react';
 
 interface TerminalPanelProps {
@@ -17,7 +17,16 @@ export function TerminalPanel({
   const [sandboxLog, setSandboxLog] = useState('');
   const [running, setRunning] = useState(false);
   const cursorRef = useRef(0);
-  const endRef = useRef<HTMLDivElement | null>(null);
+  const scrollContainerRef = useRef<HTMLPreElement | null>(null);
+  const shouldAutoScrollRef = useRef(true);
+  const scrollRafRef = useRef<number | null>(null);
+
+  const handleScroll = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    shouldAutoScrollRef.current = distanceFromBottom <= 60;
+  }, []);
 
   useEffect(() => {
     if (!active) return;
@@ -57,8 +66,23 @@ export function TerminalPanel({
   }, [active, projectId]);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [sandboxLog, liveChunks]);
+    return () => {
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!active || !shouldAutoScrollRef.current) return;
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const el = scrollContainerRef.current;
+      if (!el) return;
+      el.scrollTop = el.scrollHeight;
+    });
+  }, [sandboxLog, liveChunks, active]);
 
   const combined =
     sandboxLog + (liveChunks.length > 0 ? `\n${liveChunks.join('')}` : '');
@@ -92,11 +116,15 @@ export function TerminalPanel({
         </button>
       </div>
 
-      <pre className="flex-1 overflow-auto p-3 font-mono text-[11px] leading-relaxed text-zinc-300 whitespace-pre-wrap">
+      <pre
+        ref={scrollContainerRef}
+        onScroll={handleScroll}
+        style={{ overflowAnchor: 'none' }}
+        className="flex-1 overflow-auto p-3 font-mono text-[11px] leading-relaxed text-zinc-300 whitespace-pre-wrap"
+      >
         {combined.trim()
           ? combined
           : '等待沙箱输出日志 (/tmp/atoms-terminal.log)...'}
-        <div ref={endRef} />
       </pre>
     </div>
   );

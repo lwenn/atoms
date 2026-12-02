@@ -20,7 +20,7 @@ The Workspace UI implements the dark-mode split-pane Atoms experience (`#18181b`
   - `src/components/home/HomeClient.tsx` (`Build/Plan`, `Team/Engineer`, `STARTER_TEMPLATES` from `src/lib/templates/starter-templates.ts`)
   - `src/components/chat/`: `AgentBadge.tsx`, `PlanCard.tsx`, `IssueReportBar.tsx`, `MentionTextarea.tsx`, `mention-utils.ts`, `MarkdownContent.tsx`, `markdown-utils.ts`
   - `src/components/workspace/`: `WorkspaceClient.tsx`, `CodePanel.tsx` (`file-tree-utils.ts`, `monaco-config.ts`), `DatabasePanel.tsx`, `TerminalPanel.tsx`, `ConsoleDrawer.tsx`, `PublishModal.tsx`
-- **Unit Tests (`tests/`)**: 12 test files (29 tests) covering markdown utils, file tree utils, mention autocomplete, rate-limit, blob helpers, role mentions/plan parsing, security, env schema, snapshot filtering, write guard, and `atomsDB` fallback/namespacing.
+- **Unit Tests (`tests/`)**: 13 test files (34 tests) covering intent router parsing, doc path/app detection, markdown utils, file tree utils, mention autocomplete, rate-limit, blob helpers, security, env schema, snapshot filtering, write guard, and `atomsDB` fallback/namespacing.
 
 ## L3 Deep-Dive References
 

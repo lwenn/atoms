@@ -15,7 +15,8 @@
    - Contenders that lose the lock poll DB every `1500ms` up to `75_000ms` until `sandboxStatus === 'ready'`, preventing duplicate sandbox storms.
 3. **Create, Hydrate & Inject BaaS Env**:
    - Uses `Sandbox.create({ source: { type: 'snapshot', snapshotId }, ... })` if `VERCEL_SANDBOX_SNAPSHOT_ID` is set; otherwise creates fresh `node22` sandbox (where `ensureViteRunning` installs `node_modules`).
-   - Calls `hydrateSandboxFiles(sandbox, latestSnapshot?.files ?? {})`: overlays snapshot onto `BASE_TEMPLATE_FILES`, restores protected `public/atoms-inspector.js` & `src/lib/atomsDB.ts`, enforces Vite/HTML rules, and writes batch via `sandbox.writeFiles(...)`.
+   - Calls `hydrateSandboxFiles(sandbox, latestSnapshot?.files ?? {})`: overlays snapshot (including any existing `docs/*.md` files alongside code) onto `BASE_TEMPLATE_FILES`, restores protected `public/atoms-inspector.js` & `src/lib/atomsDB.ts`, enforces Vite/HTML rules, and writes batch via `sandbox.writeFiles(...)`.
+   - Note: Sandbox is woken ONLY on `code` intent (`/api/chat` `sandbox-waking`) or workspace reopen when `hasRunnableAppFiles(files)` is true; `chat`, `doc`, and `plan` intents never wake sandboxes.
    - Calls `injectSandboxEnv(sandbox, projectId, appOrigin)` writing `.env.local` with `VITE_ATOMS_PROJECT_ID` and (when `appOrigin` present) `VITE_ATOMS_BAAS_URL` + `VITE_ATOMS_PROJECT_TOKEN`.
    - Starts `npm run dev > /tmp/atoms-terminal.log 2>&1` (`detached: true`) and polls `sandbox.domain(5173)` up to `45_000ms` for HTTP `200` (failing fast on Vite `Blocked request` host check).
 

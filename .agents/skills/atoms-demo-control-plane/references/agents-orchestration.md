@@ -8,30 +8,38 @@
 
 ## Engineer Coding Loop (`src/lib/agents/engineer.ts`)
 
-- Entry point: `runEngineerTurn(params)` executes `streamText` with `maxSteps: 12`, `abortSignal`, and optional `architectContext`, `selectedElement`, and `errorContext`.
+- Entry point: `runEngineerTurn(params)` executes `streamText` with `maxSteps: 16`, `maxTokens: 8192`, `abortSignal`, and optional `architectContext`, `selectedElement`, and `errorContext`.
 - **System Prompt Rules (`ALEX_SYSTEM_PROMPT`)**:
-  - Pre-installed sandbox deps: Vite 6, React 18, TypeScript, Tailwind CSS, `lucide-react`, `recharts`, `clsx`, `date-fns` (avoid redundant `npm install`).
+  - Pre-seeded starter files (`package.json`, `tsconfig.json`, `tailwind.config.js`, `index.html`, `src/index.css`, `src/lib/atomsDB.ts`, `src/App.tsx`) and pre-installed deps (`vite`, `react`, `lucide-react`, `recharts`, `clsx`, `date-fns`); skip redundant `readFile` checks on boilerplate config files and call `writeFiles` incrementally (`1-2` focused files per call) instead of one oversized tool call.
   - Semantic Tailwind tokens only (`bg-background`, `text-foreground`, `bg-card`, `text-card-foreground`, `bg-primary`, `text-primary-foreground`, `bg-secondary`, `text-secondary-foreground`, `text-muted-foreground`, `border-border`, `rounded-lg`, `rounded-md`).
   - Never overwrite/delete `public/atoms-inspector.js` or `src/lib/atomsDB.ts`.
   - Use `atomsDB.collection('...')` for persistent CRUD data and React state or hash routing (`window.location.hash`) for Option B relative-path compatibility.
   - Always finish by running `verifyBuild` until `ok: true`.
-- **Tool Set** (each emits `tool-step` `running` -> `done` | `error` with `durationMs`):
-  1. `writeFiles`: validates paths with `normalizeSandboxPath`, runs `applyWriteGuard`, merges `PROTECTED_FILES` (`vite.config.ts` / `index.html` enforcement), and writes batch via `sandbox.writeFiles(...)`. Sets `hasWrittenFiles = true`.
+- **Tool Set** (each emits `tool-step` `running` -> `done` | `error` with `durationMs`, plus a live `正在生成代码文件...` indicator on `tool-call-streaming-start` and `experimental_repairToolCall` via `repairEngineerToolCallArgs`):
+  1. `writeFiles`: accepts both batch `{ files }` and single-file shorthand `{ path, content }`, normalizes inputs with `normalizeWriteFilesArgs`, validates paths with `normalizeSandboxPath`, runs `applyWriteGuard`, merges `PROTECTED_FILES` (`vite.config.ts` / `index.html` enforcement), and writes batch via `sandbox.writeFiles(...)`. Sets `hasWrittenFiles = true`.
   2. `readFile`: reads single file content via Node inside sandbox.
   3. `deleteFile`: checks `assertDeletablePath` (blocks `PROTECTED_FILES`, `vite.config.ts`, `index.html`, `package.json`) and deletes file.
   4. `runCommand`: runs command inside sandbox while appending stdout/stderr to `/tmp/atoms-terminal.log` and emitting `terminal-chunk` events.
   5. `verifyBuild`: runs `npx tsc --noEmit` and calls `ensureViteRunning(sandbox)` to verify Vite `:5173` responds HTTP `200`.
-- **Stream Handling**: Iterates `result.fullStream` for `text-delta` and `error` events; gracefully catches `AbortError` (`abortSignal.aborted` -> `aborted: true`).
+- **Stream Handling & Recovery**: Iterates `result.fullStream` for `text-delta`, `tool-call-streaming-start`, `step-finish`/`finish` (`finishReason`), and `error`; automatically runs 1 incremental recovery pass if `!hasWrittenFiles && (lastFinishReason === 'length' || silent-after-tools)` before gracefully surfacing `finishReason`.
 
-## Multi-Agent 4-Role SOP & Plan Mode (`mentions.ts`, `roles.ts`, `/api/chat`)
+## Structured Tool Triage & Bounded Agent State Machine (`mentions.ts`, `router.ts`, `roles.ts`, `/api/chat`)
 
-- **Mentions & Plan Parsing (`src/lib/agents/mentions.ts`)**: `parseMentionTarget(prompt)` extracts leading `@Mike`/`@Emma`/`@Bob`/`@Alex`; `parsePlanPayloadFromText(rawText)` parses fenced JSON into `{ title, summary, features, routes, collections }`.
-- **Planning Roles (`src/lib/agents/roles.ts`)**:
-  - `runMikePlanTurn(...)`: streams Mike's overview + fenced JSON plan and emits `{ type: 'plan-card', messageId, plan }`.
-  - `runRoleStreamTurn({ agent: 'mike' | 'emma' | 'bob', ... })`: focused specialist turns instructing `Bob` to output file trees, `atomsDB` collection contracts, hash/state routing, and semantic Tailwind tokens.
-- **`/api/chat` Routing**:
-  - `Plan` mode (`workflowMode === 'plan'`, `action !== 'plan_approve' | 'resolve_error'`): runs `runMikePlanTurn`, marks prior pending plans `revised` on revision, persists pending `planPayload`, closes without waking sandbox.
-  - `plan_approve`: marks pending plan `approved`, injects approved plan JSON, and executes Build pipeline (`team` or `engineer`).
-  - Targeted non-Alex `@Mike` / `@Emma` / `@Bob`: streams specialist reply and persists message without waking sandbox.
-  - `Team` mode Build: wakes sandbox in parallel with `{ appOrigin }`, sequentially streams & persists `Mike -> Emma -> Bob`, then feeds accumulated blueprint to `Alex`.
-  - `resolve_error` / `Engineer` / `@Alex`: passes `errorContext` or `selectedElement` directly to `Alex`.
+- **State Machine Primitives & History (`src/lib/agents/mentions.ts`)**: Zero keyword-regex heuristics; keeps syntax helpers (`parseMentionTarget`, `hasRunnableAppFiles`, `sanitizeDocPath`, `parsePlanPayloadFromText`, `formatHandoffMessage`) plus `buildBoundedHistory(rows, opts)` (defaults: `8` msgs, `2_500` chars/msg, `10_000` total chars) and pure transition helpers:
+  - `normalizeTriageDecision(raw, fallback)` validates `{ entryAgent, mode: 'assist' | 'code' | 'plan', reason }`.
+  - `createInitialMachineState({ triage, explicitTarget, agentMode, hasAppCode, hasExistingDocs, action, maxHops = 4 })` enforces `team` vs `engineer` mode invariants (unmentioned fresh `code` build in `team` mode enters `mike` rather than `alex`; unmentioned `code` build in `engineer` mode enters `alex`), builds `{ currentAgent, mode, visited, hops, maxHops }`, and sets `initialHandoff` when a mismatched `@mention` is reassigned.
+  - `getAllowedHandoffTargets(state)` excludes `visited` roles (preventing self-handoffs/cycles) and returns `[]` at `maxHops`.
+  - `validateHandoffTransition(state, handoff)` validates hop/cycle limits and updates `mode` (`requiresCodeBuild: true` -> `'code'`, `alex` with `requiresCodeBuild: false` -> `'assist'`).
+  - `getNextCodeModeAgent(currentAgent, agentMode)` enforces downstream handoff progression (`mike -> emma -> bob -> alex` in `team` mode; `<role> -> alex` in `engineer` mode) if a non-coder finishes in `code` mode without explicitly invoking `handoffTo`.
+- **Structured Tool Triage (`src/lib/agents/router.ts`)**:
+  - `triageUserRequest(...)` routes UI-action fast-paths (`plan_approve`, `plan_revise`, `resolve_error`, explicit `plan` mode) deterministically, otherwise supplies last 6 history turns with speaker roles (`[assistant/<agent>]`), `agentMode`, `hasAppCode`, and `existingDocPaths` to `generateText` with `toolChoice: { type: 'tool', toolName: 'routeTask' }` (`maxTokens: 512`, `temperature: 0`), plus a safe JSON/default fallback. Prompt explicitly distinguishes `team` multi-role SOP (`mike -> emma -> bob -> alex`) vs `engineer` fast mode (`alex`).
+- **Tool-Enabled Role Runner (`src/lib/agents/roles.ts`)**:
+  - `ROLE_PROMPTS` enforce strict non-coding boundaries (`mike`, `emma`, `bob` must NEVER output HTML/CSS/JS/TS/React implementations under any circumstances).
+  - `runMikePlanTurn(...)` mounts optional `proposePlan` tool (`maxSteps: 2`) with `parsePlanPayloadFromText` fallback and emits `{ type: 'plan-card', messageId, plan }`.
+  - `runAgentRoleTurn(...)` mounts tracked `ToolSet` tools (`tool-step` events): `writeDocument` (`docs/*.md`), conditional `handoffTo` (restricted to `allowedHandoffTargets`, guided to pass cleanly to the immediate `downstreamHint` in `code` mode), and `startSandboxCoding` (for `alex` in `assist` mode). Aborts step loop cleanly right on `step-finish` once `handoffTo` or `startSandboxCoding` executes.
+- **`/api/chat` Bounded Loop**:
+  - Initializes state via `createInitialMachineState`; emits/saves `initialHandoff` if reassigned.
+  - Loops up to `maxHops = 4`, starting `getOrStartSandbox()` in parallel whenever `state.mode === 'code'` (while remaining lazy with zero wake in `assist` / `plan` modes):
+    - `mike` + `plan` -> `runMikePlanTurn`.
+    - `alex` + `code` -> runs `runEngineerTurn` with awaited parallel sandbox, merges any `docsWrittenThisTurn` into sandbox + Postgres snapshot, emits `version-created`.
+    - Otherwise runs `runAgentRoleTurn` with `onWriteDocument: persistDocument` (atomically commits `docs/*.md` into `snapshots.files` & syncs into already-running sandboxes without waking stopped ones), transitions on `enterCodingMode` or `handoffTo` (+ `getNextCodeModeAgent` invariant fallback in `code` mode), or exits cleanly in `assist` mode.

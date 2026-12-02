@@ -5,7 +5,6 @@ import { getDb } from '@/lib/db';
 import { messages, projects, snapshots } from '@/lib/db/schema';
 import { deletePublishedBlobsBestEffort } from '@/lib/publish/blob-publisher';
 import { stopSandboxBestEffort } from '@/lib/sandbox/manager';
-import { BASE_TEMPLATE_FILES } from '@/lib/sandbox/template-files';
 import { getRequestClientId, UnauthorizedError } from '@/lib/security/session';
 
 export const dynamic = 'force-dynamic';
@@ -67,7 +66,7 @@ export async function GET(
     return NextResponse.json({
       project,
       messages: projectMessages,
-      files: latestSnap?.files ?? BASE_TEMPLATE_FILES,
+      files: latestSnap?.files ?? {},
       changedFiles: latestSnap?.changedFiles ?? [],
       latestSnapshot: latestSnap
         ? {

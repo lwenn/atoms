@@ -16,6 +16,7 @@ export interface SidebarProject {
   title: string;
   currentVersion: number;
   sandboxStatus: string;
+  generationStatus?: 'idle' | 'running';
   updatedAt: string;
 }
 
@@ -48,6 +49,10 @@ export function Sidebar({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
+  const hasRunningProject = projects.some(
+    (p) => p.generationStatus === 'running'
+  );
+
   useEffect(() => {
     let cancelled = false;
     async function load() {
@@ -69,6 +74,27 @@ export function Sidebar({
       cancelled = true;
     };
   }, [refreshTrigger, pathname]);
+
+  useEffect(() => {
+    if (!hasRunningProject) return;
+    let cancelled = false;
+    const timer = setInterval(async () => {
+      try {
+        const res = await fetch('/api/projects', { cache: 'no-store' });
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as { projects?: SidebarProject[] };
+        if (!cancelled && data.projects) {
+          setProjects(data.projects);
+        }
+      } catch {
+        // ignore transient polling errors
+      }
+    }, 4000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [hasRunningProject]);
 
   async function handleDelete(projectId: string) {
     if (confirmDeleteId !== projectId) {
@@ -160,6 +186,12 @@ export function Sidebar({
                     <span>v{p.currentVersion}</span>
                     <span>·</span>
                     <span>{formatRelativeTime(p.updatedAt)}</span>
+                    {p.generationStatus === 'running' && (
+                      <span className="inline-flex items-center gap-1 text-blue-400">
+                        <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                        生成中
+                      </span>
+                    )}
                   </div>
                 </Link>
 
