@@ -88,7 +88,6 @@ docs/                    # Spec 与项目设计文档
 
 ## 项目文档
 
-- [项目说明与后续规划](./docs/project-summary.md)
 - [需求规格说明书 (PRD)](./docs/requirements.md)
 - [系统架构设计](./docs/design.md)
 - [里程碑实施计划](./docs/implementation-plan.md)
