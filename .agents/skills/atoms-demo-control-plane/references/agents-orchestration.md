@@ -8,9 +8,9 @@
 
 ## Engineer Coding Loop (`src/lib/agents/engineer.ts`)
 
-- Entry point: `runEngineerTurn(params)` executes `streamText` with `maxSteps: 16`, `maxTokens: 8192`, `abortSignal`, and optional `architectContext`, `selectedElement`, and `errorContext`.
+- Entry point: `runEngineerTurn(params)` executes `streamText` with `maxSteps: 24`, `maxTokens: 8192`, `abortSignal`, and optional `architectContext`, `selectedElement`, and `errorContext`.
 - **System Prompt Rules (`ALEX_SYSTEM_PROMPT`)**:
-  - Pre-seeded starter files (`package.json`, `tsconfig.json`, `tailwind.config.js`, `index.html`, `src/index.css`, `src/lib/atomsDB.ts`, `src/App.tsx`) and pre-installed deps (`vite`, `react`, `lucide-react`, `recharts`, `clsx`, `date-fns`); skip redundant `readFile` checks on boilerplate config files and call `writeFiles` incrementally (`1-2` focused files per call) instead of one oversized tool call.
+  - Pre-seeded starter files (`package.json`, `tsconfig.json`, `tailwind.config.js`, `index.html`, `src/index.css`, `src/lib/atomsDB.ts`, `src/App.tsx`) and pre-installed deps (`vite`, `react`, `lucide-react`, `recharts`, `clsx`, `date-fns`); skip redundant `readFile` checks on boilerplate config files, batch `2-4` small related files per `writeFiles` call, and always wire `src/App.tsx`.
   - Semantic Tailwind tokens only (`bg-background`, `text-foreground`, `bg-card`, `text-card-foreground`, `bg-primary`, `text-primary-foreground`, `bg-secondary`, `text-secondary-foreground`, `text-muted-foreground`, `border-border`, `rounded-lg`, `rounded-md`).
   - Never overwrite/delete `public/atoms-inspector.js` or `src/lib/atomsDB.ts`.
   - Use `atomsDB.collection('...')` for persistent CRUD data and React state or hash routing (`window.location.hash`) for Option B relative-path compatibility.
@@ -21,7 +21,7 @@
   3. `deleteFile`: checks `assertDeletablePath` (blocks `PROTECTED_FILES`, `vite.config.ts`, `index.html`, `package.json`) and deletes file.
   4. `runCommand`: runs command inside sandbox while appending stdout/stderr to `/tmp/atoms-terminal.log` and emitting `terminal-chunk` events.
   5. `verifyBuild`: runs `npx tsc --noEmit` and calls `ensureViteRunning(sandbox)` to verify Vite `:5173` responds HTTP `200`.
-- **Stream Handling & Recovery**: Iterates `result.fullStream` for `text-delta`, `tool-call-streaming-start`, `step-finish`/`finish` (`finishReason`), and `error`; automatically runs 1 incremental recovery pass if `!hasWrittenFiles && (lastFinishReason === 'length' || silent-after-tools)` before gracefully surfacing `finishReason`.
+- **Stream Handling & Recovery**: Iterates `result.fullStream` for `text-delta`, `tool-call-streaming-start`, `step-finish`/`finish` (`finishReason`), and `error`; automatically runs 1 incremental recovery pass if `!hasWrittenFiles && (lastFinishReason === 'length' || silent-after-tools)`, or 1 wrap-up pass (`maxSteps: 8`) if files were written without updating `src/App.tsx` or passing `verifyBuild`.
 
 ## Structured Tool Triage & Bounded Agent State Machine (`mentions.ts`, `router.ts`, `roles.ts`, `/api/chat`)
 

@@ -55,8 +55,8 @@ Environment & starter template facts:
 - Routing compatibility: Prefer React state navigation or hash routing (\`window.location.hash\`) over root-relative \`BrowserRouter\` paths so the app runs cleanly both in the sandbox and when published under a relative CDN path (\`vite build --base=./\`).
 
 Execution workflow:
-1. Call \`writeFiles\` incrementally (1-2 focused files per \`writeFiles\` call—for example core logic/types first, then UI components, then \`src/App.tsx\`) instead of putting a huge multi-file app inside one oversized tool call that risks hitting output token limits.
-2. Write complete, production-quality, zero-placeholder code. Never leave TODO stubs.
+1. Call \`writeFiles\` in clean compact batches (typically 2-4 small related files per call, or 1 call for a large >150-line file) so the full app is written in 2-5 tool calls without hitting output token limits or wasting steps on tiny micro-files.
+2. Always update \`src/App.tsx\` to wire and render the complete application (never leave the default starter placeholder in \`src/App.tsx\`). Write complete, production-quality, zero-placeholder code.
 3. After writing files, ALWAYS call \`verifyBuild\` to run \`npx tsc --noEmit\` and verify the Vite dev server is healthy.
 4. If \`verifyBuild\` reports any TypeScript or build errors, fix them immediately and call \`verifyBuild\` again until \`ok: true\`.
 5. Finish with a concise summary in the same language as the user's prompt.`;
@@ -80,6 +80,8 @@ export async function runEngineerTurn(
   const toolSteps: ToolStep[] = [];
   let stepCounter = 0;
   let hasWrittenFiles = false;
+  let hasVerifiedBuild = false;
+  const writtenPaths = new Set<string>();
   let fullText = '';
   let lastFinishReason: string | undefined;
 
@@ -158,7 +160,10 @@ export async function runEngineerTurn(
     },
   ];
 
-  const executeStreamPass = async (passMessages: CoreMessage[]): Promise<void> => {
+  const executeStreamPass = async (
+    passMessages: CoreMessage[],
+    passMaxSteps = 24
+  ): Promise<void> => {
     let activeStreamingStepId: string | null = null;
     let streamingStepStartedAt = 0;
 
@@ -181,7 +186,7 @@ export async function runEngineerTurn(
       model: getAgentModel(),
       system: ALEX_SYSTEM_PROMPT,
       messages: passMessages,
-      maxSteps: 16,
+      maxSteps: passMaxSteps,
       maxTokens: 8192,
       abortSignal,
       experimental_repairToolCall: async ({ toolCall }) => {
@@ -245,6 +250,9 @@ export async function runEngineerTurn(
                     }))
                   );
                   hasWrittenFiles = true;
+                  for (const f of guarded.files) {
+                    writtenPaths.add(f.path);
+                  }
                 }
                 return {
                   written: guarded.files.map((f) => f.path),
@@ -349,6 +357,7 @@ export async function runEngineerTurn(
                   };
                 }
                 const previewUrl = await ensureViteRunning(sandbox);
+                hasVerifiedBuild = true;
                 return {
                   ok: true,
                   previewUrl,
@@ -428,9 +437,37 @@ export async function runEngineerTurn(
         {
           role: 'user',
           content:
-            'The previous turn ended before writing any files (likely hit output token limit on a large tool call). Write files INCREMENTALLY now: only 1 file per writeFiles call (starting with core solver/state module, then components, then src/App.tsx), then call verifyBuild.',
+            'The previous turn ended before writing any files (likely hit output token limit on a large tool call). Write files INCREMENTALLY now: 1-2 files per writeFiles call (starting with core module, then components, then src/App.tsx), then call verifyBuild.',
         },
       ]);
+    } else if (
+      hasWrittenFiles &&
+      !abortSignal.aborted &&
+      (!writtenPaths.has('src/App.tsx') || !hasVerifiedBuild)
+    ) {
+      const missingParts = [
+        !writtenPaths.has('src/App.tsx')
+          ? 'update src/App.tsx to render the complete app (replacing the starter placeholder)'
+          : null,
+        !hasVerifiedBuild ? 'call verifyBuild until ok: true' : null,
+      ]
+        .filter(Boolean)
+        .join(' and ');
+
+      console.warn(
+        '[engineer] Running wrap-up pass to complete entry wiring/build:',
+        { written: [...writtenPaths], hasVerifiedBuild }
+      );
+      await executeStreamPass(
+        [
+          ...baseMessages,
+          {
+            role: 'user',
+            content: `You already wrote these files: ${[...writtenPaths].join(', ')}. Now finish by doing the remaining step(s): ${missingParts}.`,
+          },
+        ],
+        8
+      );
     }
   } catch (err) {
     if (abortSignal.aborted) {

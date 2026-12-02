@@ -106,7 +106,9 @@ export function CodePanel({
       const next = files['src/App.tsx'] ? 'src/App.tsx' : (sortedPaths[0] ?? '');
       setSelectedPath(next);
       setDraft(next ? (files[next] ?? '') : '');
-      onSelectPath?.(next);
+      if (next) {
+        onSelectPath?.(next);
+      }
     } else {
       setDraft(files[selectedPath] ?? '');
     }

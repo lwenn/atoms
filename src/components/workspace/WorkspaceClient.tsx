@@ -328,6 +328,37 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
     return data;
   }, [projectId]);
 
+  const syncFilesFromServer = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/projects/${projectId}`, { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        project?: ProjectRecord;
+        files?: Record<string, string>;
+        changedFiles?: ChangedFile[];
+      };
+      if (!mountedRef.current) return;
+      if (data.files) setFiles(data.files);
+      if (data.changedFiles) setChangedFiles(data.changedFiles);
+      if (data.project) {
+        setProject((prev) =>
+          prev
+            ? {
+                ...prev,
+                currentVersion: data.project!.currentVersion,
+                title: data.project!.title,
+                isPublished: data.project!.isPublished,
+                publishedUrl: data.project!.publishedUrl,
+                publishedVersion: data.project!.publishedVersion,
+              }
+            : data.project!
+        );
+      }
+    } catch {
+      // ignore transient refresh errors
+    }
+  }, [projectId]);
+
   const wakeSandbox = useCallback(async () => {
     setSandboxState('waking');
     try {
@@ -471,6 +502,7 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
               : prev
           );
           setSidebarRefresh((n) => n + 1);
+          void syncFilesFromServer();
         } else if (ev.type === 'version-created') {
           setCapturedIssue(null);
           setMessages((prev) =>
@@ -494,6 +526,7 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
           );
           setIframeKey((k) => k + 1);
           setSidebarRefresh((n) => n + 1);
+          void syncFilesFromServer();
         } else if (ev.type === 'stopped') {
           if (ev.savedPartialVersion !== undefined) {
             setMessages((prev) =>
@@ -510,6 +543,7 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
             );
             setIframeKey((k) => k + 1);
             setSidebarRefresh((n) => n + 1);
+            void syncFilesFromServer();
           }
         } else if (ev.type === 'error') {
           setStreamError(ev.message);
@@ -546,7 +580,7 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
         setSidebarRefresh((n) => n + 1);
       }
     },
-    [syncProjectFromServer]
+    [syncFilesFromServer, syncProjectFromServer]
   );
 
   const attachToActiveRun = useCallback(
@@ -972,7 +1006,12 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
               <button
                 key={id}
                 type="button"
-                onClick={() => setActiveTab(id)}
+                onClick={() => {
+                  setActiveTab(id);
+                  if (id === 'code') {
+                    void syncFilesFromServer();
+                  }
+                }}
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md transition-colors ${
                   activeTab === id
                     ? 'bg-zinc-700 text-white font-medium'
@@ -1125,7 +1164,10 @@ export function WorkspaceClient({ projectId }: { projectId: string }) {
                               msg.relatedVersion !== undefined && (
                                 <button
                                   type="button"
-                                  onClick={() => setActiveTab('code')}
+                                  onClick={() => {
+                                    setActiveTab('code');
+                                    void syncFilesFromServer();
+                                  }}
                                   className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/20 px-3 py-1.5 text-xs text-emerald-300 transition-colors"
                                 >
                                   <Layers className="w-3.5 h-3.5" />
